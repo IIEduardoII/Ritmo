@@ -1,10 +1,10 @@
-# Ritmo no Android com Termux (v1.1.0)
+# Ritmo no Android com Termux (v1.0.0-beta.1)
 
-O **Ritmo v1.1.0** opera nativamente no Termux (Android 13 ARM64), utilizando SQLite no modo WAL, Nginx e daemons gerenciados pelo `runit`.
+O **Ritmo v1.0.0-beta.1** opera nativamente no Termux (Android 13 ARM64), utilizando SQLite no modo WAL, Nginx e daemons gerenciados pelo `runit`.
 
 ---
 
-## Novidades da Versão 1.1.0 no Termux
+## Novidades da Versão 1.0.0-beta.1 no Termux
 
 - **Bypass de Login (Single-User):** Início imediato sem necessidade de digitar senhas ao acessar via loopback (`127.0.0.1`) ou pela rede privada Tailscale.
 - **100% Offline (Zero Gemini):** Sem dependência de internet ou APIs de IA; consumo de memória RAM do processo Gunicorn mantido abaixo de 45 MB.

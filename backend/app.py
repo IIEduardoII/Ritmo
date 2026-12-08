@@ -27,7 +27,7 @@ app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
 
 IS_TERMUX = "com.termux" in os.environ.get("PREFIX", "")
-VERSION = "1.1.0"
+VERSION = "1.0.0-beta.1"
 
 # Secret key and session setup
 SECRET_KEY = os.environ.get('SECRET_KEY') or secrets.token_hex(32)
@@ -78,7 +78,7 @@ def today_date():
     return datetime.now(tz).date()
 
 # ---------------------------------------------------------------------------
-# Database Schema (Relational Models - Ritmo v1.1)
+# Database Schema (Relational Models - Ritmo v1.0.0-beta.1)
 # ---------------------------------------------------------------------------
 class Base(DeclarativeBase):
     pass
@@ -197,7 +197,7 @@ class PushSubscription(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     user_agent: Mapped[str] = mapped_column(String(255), default='')
 
-# Standard Anatomical Muscle Groups (Taxonomia v1.1)
+# Standard Anatomical Muscle Groups (Taxonomia v1.0.0-beta.1)
 MUSCLE_GROUPS = [
     'peito', 'costas', 'quadriceps', 'posterior',
     'ombros', 'biceps', 'triceps', 'abdomen', 'panturrilha', 'outro'

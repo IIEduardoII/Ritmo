@@ -40,5 +40,5 @@ fi
 echo "=========================================================="
 echo " [SUCESSO] Backup da v1.0 homologado e travado em:        "
 echo " $BACKUP_DIR "
-echo " Liberado para executar migrações e atualizações da v1.1. "
+echo " Liberado para executar migrações e atualizações da v1.0.0-beta.1. "
 echo "=========================================================="

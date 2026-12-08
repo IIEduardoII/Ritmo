@@ -1,7 +1,7 @@
 'use strict';
 
 // ---------------------------------------------------------------------------
-// Ritmo v1.1.0 - Single Page Application (100% Vanilla JS, Local-First)
+// Ritmo v1.0.0-beta.1 - Single Page Application (100% Vanilla JS, Local-First)
 // ---------------------------------------------------------------------------
 const localTodayStr = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Sao_Paulo' }).format(new Date());
 
@@ -110,7 +110,7 @@ async function api(endpoint, method = 'GET', body = null, isForm = false) {
 }
 
 function heading(title, subtitle) {
-  return `<div class="heading"><div><span class="eyebrow">Ritmo v1.1.0</span><h1>${esc(title)}</h1><p class="muted">${esc(subtitle)}</p></div></div>`;
+  return `<div class="heading"><div><span class="eyebrow">Ritmo v1.0.0-beta.1</span><h1>${esc(title)}</h1><p class="muted">${esc(subtitle)}</p></div></div>`;
 }
 
 // ---------------------------------------------------------------------------

@@ -1,4 +1,4 @@
-# Ritmo v1.1.0 — Sistema Soberano de Gestão de Treinos e Evolução Física
+# Ritmo v1.0.0-beta.1 — Sistema Soberano de Gestão de Treinos e Evolução Física
 
 O **Ritmo** é uma aplicação web progressiva (**PWA**) pessoal, em português brasileiro (`pt-BR`), construída sob os princípios de **soberania de dados**, **operação 100% local-first e offline** e **zero dependências externas**.
 
@@ -6,7 +6,7 @@ Ele unifica planejamento de rotinas por grupos musculares anatômicos, execuçã
 
 ---
 
-## Principais Pilares da Versão 1.1.0
+## Principais Pilares da Versão 1.0.0-beta.1
 
 1. **Autenticação Monousuário (Bypass de Senhas):**
    - Sistema opera em modo *Single-User Trusted Local*.
@@ -78,7 +78,7 @@ Ritmo/
 │   └── generate-certs.sh          # Gerador de certificados TLS locais
 ├── services/                      # Definições runit (api, nginx, backup, push)
 └── tests/
-    └── v1_1_check.py              # Suíte de testes automatizados da v1.1.0
+    └── v1_1_check.py              # Suíte de testes automatizados da v1.0.0-beta.1
 ```
 
 ---

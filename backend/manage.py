@@ -1,7 +1,7 @@
 import sys
 from app import User, DB
 
-print("Ritmo v1.1.0 - Gestão de Perfil Monousuário")
+print("Ritmo v1.0.0-beta.1 - Gestão de Perfil Monousuário")
 with DB.begin() as db:
     u = db.get(User, 1)
     if not u:

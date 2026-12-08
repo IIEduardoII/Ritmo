@@ -1,7 +1,7 @@
 """
-Suíte de testes de integração oficial do Ritmo v1.1.0
+Suíte de testes de integração oficial do Ritmo v1.0.0-beta.1
 Testa:
- 1. Versão 1.1.0 e Single-User Trusted Mode (Bypass de senhas)
+ 1. Versão 1.0.0-beta.1 e Single-User Trusted Mode (Bypass de senhas)
  2. Remoção de dependências de IA (100% offline)
  3. Registro e histórico de peso corporal com cálculo de deltas
  4. Upload de fotos com pipeline de compressão WebP e classificação por ângulos
@@ -42,7 +42,7 @@ class TestRitmoV11(unittest.TestCase):
         data = res.get_json()
         self.assertTrue(data['authenticated'])
         self.assertTrue(data['single_user'])
-        self.assertEqual(data['version'], '1.1.0')
+        self.assertEqual(data['version'], '1.0.0-beta.1')
         return data['csrf']
 
     def api_call(self, path, method='GET', json=None, data=None):
@@ -61,7 +61,7 @@ class TestRitmoV11(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         data = res.get_json()
         self.assertEqual(data['status'], 'ok')
-        self.assertEqual(data['version'], '1.1.0')
+        self.assertEqual(data['version'], '1.0.0-beta.1')
 
         # Garante que rotas protegidas não exigem mais senha (Bypass monousuário)
         res_ex = self.client.get('/api/exercises')
