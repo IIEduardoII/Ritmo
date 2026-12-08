@@ -146,6 +146,7 @@ function stopTimer() {
   clearInterval(timerInterval);
   localStorage.removeItem('ritmo.timerEnd');
   $('#timer').hidden = true;
+  document.body.classList.remove('has-timer');
 }
 
 function runTimer() {
@@ -154,6 +155,7 @@ function runTimer() {
   const clock = $('#clock');
   const toggleBtn = $('#timer-toggle');
   timerBox.hidden = false;
+  document.body.classList.add('has-timer');
   toggleBtn.textContent = timerPaused ? 'Continuar' : 'Pausar';
 
   const updateTick = () => {
@@ -350,20 +352,49 @@ function renderWeightSvg(metrics) {
 }
 
 // ---------------------------------------------------------------------------
-// VIEW 1: Dashboard / Início (#inicio)
+// VIEW 1: Dashboard / Início (#inicio) — P0 "Treino de hoje"
 // ---------------------------------------------------------------------------
 async function dashboardView() {
-  const [active, monthData, routines, monthWorkouts] = await Promise.all([
-    api('workouts/active'),
-    api(`calendar/month?month=${selectedMonth}`),
-    api('routines'),
-    api(`workouts?month=${selectedMonth}`)
-  ]);
+  const todayStr = localTodayStr();
+  main.innerHTML = heading('Treino de hoje', 'Carregando estado do seu treino…') + `
+    <section class="hero" aria-busy="true">
+      <div>
+        <span class="eyebrow">Carregando</span>
+        <h2>Consultando o servidor…</h2>
+        <p>Buscando seus agendamentos, rotinas e treinos do mês.</p>
+      </div>
+    </section>
+  `;
+
+  let active, monthData, routines, monthWorkouts, todayState;
+  try {
+    [active, monthData, routines, monthWorkouts, todayState] = await Promise.all([
+      api('workouts/active'),
+      api(`calendar/month?month=${selectedMonth}`),
+      api('routines'),
+      api(`workouts?month=${selectedMonth}`),
+      api(`calendar/day/${todayStr}`)
+    ]);
+  } catch (err) {
+    main.innerHTML = heading('Treino de hoje', 'Falha ao consultar o servidor local.') + `
+      <section class="connection-error-card" role="alert">
+        <span class="eyebrow" style="color:var(--danger-ink);">⚠ Falha de conexão</span>
+        <h2>Não foi possível carregar seus treinos agora</h2>
+        <p class="muted">${esc(err.message || 'Verifique se o servidor do Ritmo está ativo e tente novamente.')}</p>
+        <div class="actions" style="margin-top:16px;">
+          <button type="button" id="btn-retry-dashboard">Tentar novamente</button>
+        </div>
+      </section>
+    `;
+    const retry = $('#btn-retry-dashboard');
+    if (retry) retry.onclick = () => dashboardView();
+    return;
+  }
+
   activeWorkout = active;
 
   const trainedSet = new Set(monthData.trained_dates || []);
   const scheduledSet = new Set(monthData.scheduled_dates || []);
-  const todayStr = localTodayStr();
   const [year, month] = selectedMonth.split('-').map(Number);
   const monthDate = new Date(year, month - 1, 2);
   const monthName = monthDate.toLocaleDateString('pt-BR', { month: 'long', year: 'numeric' });
@@ -386,14 +417,46 @@ async function dashboardView() {
   }
   calHtml += '</div>';
 
-  main.innerHTML = heading('Constância vira evolução.', 'Seu ecossistema local e independente de treino.') + `
-    <section class="hero">
+  // P0: 4 estados claros no primeiro enquadramento ("Treino de hoje")
+  let heroClass = 'hero';
+  let heroEyebrow = 'Dia livre · Sem agendamento';
+  let heroTitle = 'Nenhum treino agendado para hoje.';
+  let heroDesc = 'Aproveite o descanso ou escolha uma rotina para treinar agora.';
+  let heroActionHtml = `<a class="button" href="#rotinas">Escolher rotina →</a>`;
+
+  const todaySched = todayState && todayState.schedules && todayState.schedules[0];
+  const todayFinished = todayState && todayState.state === 'today_trained' && todayState.workout ? todayState.workout : null;
+
+  if (active) {
+    const doneSets = active.items.reduce((acc, it) => acc + it.sets.filter(s => s.done).length, 0);
+    const totalSets = active.items.reduce((acc, it) => acc + it.sets.length, 0);
+    heroEyebrow = '● Em andamento';
+    heroTitle = esc(active.routine_name);
+    heroDesc = `${doneSets} de ${totalSets} séries concluídas. Suas alterações estão salvas — retome de onde parou.`;
+    heroActionHtml = `<a class="button" href="#treino">Retomar treino →</a>`;
+  } else if (todaySched) {
+    const timeStr = todaySched.scheduled_at ? todaySched.scheduled_at.slice(11, 16) : '';
+    heroEyebrow = `Agendado para hoje${timeStr ? ' · ' + timeStr : ''}`;
+    heroTitle = esc(todaySched.routine_name);
+    heroDesc = 'Seu treino de hoje está pronto. Toque abaixo para iniciar imediatamente.';
+    heroActionHtml = `<button type="button" id="btn-hero-start-today">Iniciar treino de hoje →</button>`;
+  } else if (todayFinished) {
+    const doneSets = todayFinished.items.reduce((acc, it) => acc + it.sets.filter(s => s.done).length, 0);
+    heroClass = 'hero hero-state-done';
+    heroEyebrow = '✓ Concluído hoje';
+    heroTitle = esc(todayFinished.routine_name);
+    heroDesc = `${todayFinished.items.length} exercícios · ${doneSets} séries concluídas hoje. Bom descanso!`;
+    heroActionHtml = `<button type="button" class="secondary" id="btn-hero-view-done">Ver treino concluído</button>`;
+  }
+
+  main.innerHTML = heading('Treino de hoje', 'Constância vira evolução.') + `
+    <section class="${heroClass}">
       <div>
-        <span class="eyebrow">${active ? 'Treino em andamento' : 'Pronto para treinar?'}</span>
-        <h2>${active ? esc(active.routine_name) : 'Faça espaço para o seu treino.'}</h2>
-        <p>${active ? 'Suas séries salvas estão prontas. Retome de onde parou.' : 'Escolha uma rotina, registre suas séries e acompanhe a evolução.'}</p>
+        <span class="eyebrow">${heroEyebrow}</span>
+        <h2>${heroTitle}</h2>
+        <p>${heroDesc}</p>
       </div>
-      <a class="button" href="${active ? '#treino' : '#rotinas'}">${active ? 'Retomar treino →' : 'Escolher rotina →'}</a>
+      ${heroActionHtml}
     </section>
 
     <div class="stats">
@@ -409,7 +472,7 @@ async function dashboardView() {
           <input id="month-select" type="month" value="${selectedMonth}" aria-label="Mês do calendário" style="width:auto;">
         </div>
         ${calHtml}
-        <p class="muted"><small>● Verde: Concluído &nbsp; ● Borda Dourada: Agendado &nbsp; ▢ Destaque: Hoje</small></p>
+        <p class="muted"><small>● Verde: Concluído &nbsp; ● Dourado: Agendado &nbsp; ▢ Borda: Hoje</small></p>
         <div style="margin-top:16px;padding-top:14px;border-top:1px solid var(--line);">
           <div class="actions">
             <button id="reminders-toggle" class="secondary compact" type="button">Ativar notificações</button>
@@ -439,6 +502,28 @@ async function dashboardView() {
   `;
 
   bindPushControls();
+
+  const startTodayHeroBtn = $('#btn-hero-start-today');
+  if (startTodayHeroBtn && todaySched) {
+    startTodayHeroBtn.onclick = async () => {
+      startTodayHeroBtn.disabled = true;
+      try {
+        activeWorkout = await api('workouts', 'POST', {
+          routine_id: todaySched.routine_id,
+          schedule_id: todaySched.id
+        });
+        location.hash = '#treino';
+      } catch (err) {
+        notify(err.message, 'danger');
+        startTodayHeroBtn.disabled = false;
+      }
+    };
+  }
+
+  const viewDoneHeroBtn = $('#btn-hero-view-done');
+  if (viewDoneHeroBtn) {
+    viewDoneHeroBtn.onclick = () => openCalendarDay(todayStr);
+  }
 
   $('#month-select').onchange = e => {
     if (!e.target.value) return;
@@ -1018,12 +1103,14 @@ async function workoutView() {
   const [catalog] = await Promise.all([api('exercises')]);
   const exById = new Map(catalog.map(e => [e.id, e]));
   const w = active;
-  main.innerHTML = heading('Treino Ativo: ' + w.routine_name, 'As cargas anteriores já foram pré-preenchidas. Marque cada série concluída.') + `
-    <div class="row" style="margin-bottom:18px;">
+  main.innerHTML = heading('Treino Ativo: ' + w.routine_name, 'Foque na série em destaque. Marque cada série concluída.') + `
+    <div id="save-error-banner" class="save-error-banner" role="alert" hidden></div>
+
+    <div class="row" style="margin-bottom:16px;">
       <span class="muted" id="save-state" role="status">Iniciado às ${new Date(w.started_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
       <div class="actions">
         <button class="danger compact" id="btn-discard-workout">Descartar Treino</button>
-        <button id="finish" style="font-size:15px;padding:12px 24px;">Finalizar Treino ✓</button>
+        <button id="finish" style="font-size:15px;padding:12px 22px;">Finalizar Treino ✓</button>
       </div>
     </div>
 
@@ -1042,17 +1129,20 @@ async function workoutView() {
             <span>Série</span>
             <span>Reps</span>
             <span>Carga (kg)</span>
-            <span>Feito</span>
+            <span>Status</span>
           </div>
 
           ${it.sets.map((s, setIdx) => `
-            <div class="set-row" data-set-id="${s.id}">
-              <span>#${s.position + 1}</span>
+            <div class="set-row ${s.done ? 'is-done' : ''}" data-set-row data-item="${itemIdx}" data-set="${setIdx}" data-set-id="${s.id}">
+              <div class="set-idx-col">
+                <strong>#${s.position + 1}</strong>
+                <span class="set-status-pill" data-set-pill>${s.done ? '✓ Feita' : 'Pendente'}</span>
+              </div>
               <input type="number" inputmode="numeric" min="0" max="1000" value="${s.reps}" data-set-field="reps" data-item="${itemIdx}" data-set="${setIdx}" aria-label="Repetições da série ${s.position + 1}">
               <input type="number" inputmode="decimal" step="0.5" min="0" max="9999" value="${s.load}" data-set-field="load" data-item="${itemIdx}" data-set="${setIdx}" aria-label="Carga da série ${s.position + 1}">
-              <div style="display:flex;justify-content:center;">
-                <input type="checkbox" ${s.done ? 'checked' : ''} data-set-field="done" data-item="${itemIdx}" data-set="${setIdx}" aria-label="Série ${s.position + 1} concluída">
-              </div>
+              <label class="set-check-wrap" aria-label="Marcar série ${s.position + 1} como concluída">
+                <input type="checkbox" ${s.done ? 'checked' : ''} data-set-field="done" data-item="${itemIdx}" data-set="${setIdx}">
+              </label>
             </div>
           `).join('')}
 
@@ -1061,11 +1151,29 @@ async function workoutView() {
       `).join('')}
     </div>
 
-    <section class="card" style="margin-top:24px;">
+    <section class="card" style="margin-top:20px;">
       <label for="workout-general-notes">Anotações Gerais da Sessão:</label>
       <textarea id="workout-general-notes" placeholder="Como foi o treino, energia, sensações...">${esc(w.notes || '')}</textarea>
     </section>
   `;
+
+  function updateSetVisualStates() {
+    let foundNext = false;
+    document.querySelectorAll('[data-set-row]').forEach(row => {
+      const itIdx = +row.dataset.item;
+      const stIdx = +row.dataset.set;
+      const done = Boolean(w.items[itIdx]?.sets[stIdx]?.done);
+      const isNext = !done && !foundNext;
+      if (isNext) foundNext = true;
+      row.classList.toggle('is-done', done);
+      row.classList.toggle('is-next', isNext);
+      const pill = row.querySelector('[data-set-pill]');
+      if (pill) {
+        pill.textContent = done ? '✓ Feita' : isNext ? 'Próxima' : 'Pendente';
+      }
+    });
+  }
+  updateSetVisualStates();
 
   document.querySelectorAll('[data-workout-guide]').forEach(b => {
     b.onclick = () => {
@@ -1091,18 +1199,34 @@ async function workoutView() {
   async function saveNow(finish = false) {
     clearTimeout(saveDebounce);
     const stateEl = $('#save-state');
-    if (stateEl) stateEl.textContent = 'Salvando alterações…';
+    const errBanner = $('#save-error-banner');
+    if (stateEl) {
+      stateEl.textContent = 'Salvando alterações…';
+      delete stateEl.dataset.kind;
+    }
     const payload = {
       notes: w.notes,
       items: w.items,
       finish
     };
     savePromise = api(`workouts/${w.id}`, 'PUT', payload).then(updated => {
+      if (errBanner) errBanner.hidden = true;
       if (stateEl) {
-        stateEl.textContent = 'Alterações salvas automaticamente ✓';
+        stateEl.textContent = 'Salvo no servidor ✓';
         stateEl.dataset.kind = 'success';
       }
       return updated;
+    }).catch(err => {
+      const msg = err?.message || 'Não foi possível salvar no servidor.';
+      if (errBanner) {
+        errBanner.textContent = `⚠ Erro ao salvar: ${msg}`;
+        errBanner.hidden = false;
+      }
+      if (stateEl) {
+        stateEl.textContent = '⚠ Falha ao salvar';
+        stateEl.dataset.kind = 'danger';
+      }
+      throw err;
     });
     return savePromise;
   }
@@ -1110,7 +1234,7 @@ async function workoutView() {
   function triggerAutoSave() {
     clearTimeout(saveDebounce);
     saveDebounce = setTimeout(() => {
-      saveNow(false).catch(err => console.error('Falha no auto-save:', err));
+      saveNow(false).catch(() => {});
     }, 450);
   }
 
@@ -1121,6 +1245,7 @@ async function workoutView() {
       const fld = input.dataset.setField;
       if (fld === 'done') {
         w.items[itIdx].sets[stIdx].done = input.checked;
+        updateSetVisualStates();
         if (input.checked) {
           startTimer(w.items[itIdx].rest);
         }
@@ -1936,7 +2061,10 @@ async function historyView() {
 function router() {
   const hash = location.hash || '#inicio';
   document.querySelectorAll('nav a').forEach(a => {
-    a.classList.toggle('active', a.getAttribute('href') === hash);
+    const isActive = a.getAttribute('href') === hash;
+    a.classList.toggle('active', isActive);
+    if (isActive) a.setAttribute('aria-current', 'page');
+    else a.removeAttribute('aria-current');
   });
 
   if (hash === '#rotinas') {
@@ -1994,46 +2122,61 @@ function openExerciseGuide(ex) {
 }
 
 // ---------------------------------------------------------------------------
-// MODAL: Assistente IA via Groq (Free Tier) - Criar & Editar Exercícios/Rotinas
+// CHAT POP-UP FLUTUANTE: Assistente IA Generativa (Groq Free Tier) com Histórico
 // ---------------------------------------------------------------------------
-async function openAIAssistant() {
-  dialogContent.innerHTML = '<p class="muted">Verificando status da IA Groq…</p>';
-  dialog.showModal();
+const AI_CHAT_STORAGE_KEY = 'ritmo.ai.chat.v1';
 
-  let status = { configured: false, provider: 'groq', model: 'openai/gpt-oss-120b' };
+function initAIChatWidget() {
+  const fab = $('#ai-fab');
+  const popup = $('#ai-chat-popup');
+  const closeBtn = $('#ai-chat-close');
+  const clearBtn = $('#ai-chat-clear');
+  const metaEl = $('#ai-chat-meta');
+  const msgBox = $('#ai-chat-messages');
+  const form = $('#ai-chat-form');
+  const input = $('#ai-chat-input');
+  const sendBtn = $('#ai-chat-send');
+  if (!fab || !popup || !msgBox || !form) return;
+
+  let aiStatus = { configured: false, provider: 'groq', model: 'openai/gpt-oss-120b' };
+  let messages = [];
+  let busy = false;
+
   try {
-    status = await api('ai/status');
-  } catch {}
+    const saved = JSON.parse(localStorage.getItem(AI_CHAT_STORAGE_KEY) || '[]');
+    if (Array.isArray(saved)) messages = saved.slice(-40);
+  } catch {
+    messages = [];
+  }
 
-  let currentPlan = null;
+  function saveHistory() {
+    try {
+      localStorage.setItem(AI_CHAT_STORAGE_KEY, JSON.stringify(messages.slice(-40)));
+    } catch {}
+  }
 
-  function renderPlanPreview(plan) {
-    const box = $('#ai-preview-area');
-    if (!box) return;
-    if (!plan) {
-      box.innerHTML = '';
-      return;
-    }
+  function timeNow() {
+    return new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+  }
 
-    const totalActions =
+  function renderPlanHtml(plan, msgIdx, state) {
+    if (!plan) return '';
+    const total =
       (plan.create_exercises?.length || 0) +
       (plan.update_exercises?.length || 0) +
       (plan.create_routines?.length || 0) +
       (plan.update_routines?.length || 0);
+    if (!total) return '';
 
-    box.innerHTML = `
+    return `
       <div class="ai-plan-box">
-        <span class="eyebrow">Proposta da IA (Revise antes de aplicar)</span>
-        <p style="margin:6px 0 0;">${esc(plan.summary || 'Plano pronto para revisão.')}</p>
-
         ${plan.create_exercises?.length ? `
-          <div class="ai-plan-section">
-            <h4>Novos Exercícios (${plan.create_exercises.length})</h4>
+          <div class="ai-plan-section" style="margin-top:0;padding-top:0;border-top:0;">
+            <h4>+ Novos Exercícios (${plan.create_exercises.length})</h4>
             ${plan.create_exercises.map(e => `
               <div class="ai-plan-item">
-                <strong>+ ${esc(e.name)}</strong>
-                <span class="badge" style="margin-left:6px;">${MUSCLE_LABELS[e.muscle_group] || e.muscle_group}</span>
-                ${e.secondary_muscles ? `<div class="muted"><small>Secundários: ${esc(e.secondary_muscles)}</small></div>` : ''}
+                <strong>${esc(e.name)}</strong>
+                <span class="badge" style="margin-left:4px;font-size:10px;">${MUSCLE_LABELS[e.muscle_group] || e.muscle_group}</span>
                 ${e.instructions ? `<div class="muted"><small>${esc(e.instructions)}</small></div>` : ''}
               </div>
             `).join('')}
@@ -2042,12 +2185,11 @@ async function openAIAssistant() {
 
         ${plan.update_exercises?.length ? `
           <div class="ai-plan-section">
-            <h4>Edições em Exercícios (${plan.update_exercises.length})</h4>
+            <h4>✎ Editar Exercícios (${plan.update_exercises.length})</h4>
             ${plan.update_exercises.map(e => `
               <div class="ai-plan-item">
-                <strong>✎ Exercício #${e.id}${e.name ? ' → ' + esc(e.name) : ''}</strong>
-                ${e.muscle_group ? `<span class="badge" style="margin-left:6px;">${MUSCLE_LABELS[e.muscle_group] || e.muscle_group}</span>` : ''}
-                ${e.instructions ? `<div class="muted"><small>${esc(e.instructions)}</small></div>` : ''}
+                <strong>#${e.id}${e.name ? ' → ' + esc(e.name) : ''}</strong>
+                ${e.muscle_group ? `<span class="badge" style="margin-left:4px;font-size:10px;">${MUSCLE_LABELS[e.muscle_group] || e.muscle_group}</span>` : ''}
               </div>
             `).join('')}
           </div>
@@ -2055,12 +2197,12 @@ async function openAIAssistant() {
 
         ${plan.create_routines?.length ? `
           <div class="ai-plan-section">
-            <h4>Novas Rotinas (${plan.create_routines.length})</h4>
+            <h4>+ Novas Rotinas (${plan.create_routines.length})</h4>
             ${plan.create_routines.map(r => `
               <div class="ai-plan-item">
-                <strong>+ ${esc(r.name)}</strong>
-                <ul style="margin:6px 0 0;padding-left:18px;">
-                  ${r.items.map(it => `<li>${esc(it.exercise_name || ('Exercício #' + it.exercise_id))} — ${it.sets}×${it.reps} (${it.rest}s)</li>`).join('')}
+                <strong>${esc(r.name)}</strong>
+                <ul style="margin:4px 0 0;padding-left:16px;">
+                  ${r.items.map(it => `<li>${esc(it.exercise_name || ('#' + it.exercise_id))} — ${it.sets}×${it.reps} (${it.rest}s)</li>`).join('')}
                 </ul>
               </div>
             `).join('')}
@@ -2069,13 +2211,13 @@ async function openAIAssistant() {
 
         ${plan.update_routines?.length ? `
           <div class="ai-plan-section">
-            <h4>Edições em Rotinas (${plan.update_routines.length})</h4>
+            <h4>✎ Editar Rotinas (${plan.update_routines.length})</h4>
             ${plan.update_routines.map(r => `
               <div class="ai-plan-item">
-                <strong>✎ Rotina #${r.id}${r.name ? ' → ' + esc(r.name) : ''}</strong>
+                <strong>#${r.id}${r.name ? ' → ' + esc(r.name) : ''}</strong>
                 ${r.items?.length ? `
-                  <ul style="margin:6px 0 0;padding-left:18px;">
-                    ${r.items.map(it => `<li>${esc(it.exercise_name || ('Exercício #' + it.exercise_id))} — ${it.sets}×${it.reps} (${it.rest}s)</li>`).join('')}
+                  <ul style="margin:4px 0 0;padding-left:16px;">
+                    ${r.items.map(it => `<li>${esc(it.exercise_name || ('#' + it.exercise_id))} — ${it.sets}×${it.reps} (${it.rest}s)</li>`).join('')}
                   </ul>
                 ` : ''}
               </div>
@@ -2083,91 +2225,164 @@ async function openAIAssistant() {
           </div>
         ` : ''}
 
-        <div class="actions" style="margin-top:16px;">
-          ${totalActions > 0 ? `<button type="button" id="btn-ai-apply">Aplicar no Ritmo ✓</button>` : '<p class="muted"><small>Nenhuma ação estruturada retornada. Tente detalhar o pedido.</small></p>'}
-          <button type="button" class="secondary" id="btn-ai-discard">Descartar</button>
+        <div class="actions" style="margin-top:10px;">
+          ${state === 'applied'
+            ? `<span class="delta-badge delta-pos">✓ Aplicado no Ritmo</span>`
+            : state === 'discarded'
+              ? `<span class="muted"><small>Proposta descartada</small></span>`
+              : `
+                <button type="button" class="compact" data-chat-apply="${msgIdx}">Aplicar no Ritmo ✓</button>
+                <button type="button" class="secondary compact" data-chat-discard="${msgIdx}">Descartar</button>
+              `
+          }
         </div>
       </div>
     `;
+  }
 
-    const applyBtn = $('#btn-ai-apply');
-    if (applyBtn) {
-      applyBtn.onclick = async () => {
-        applyBtn.disabled = true;
-        applyBtn.textContent = 'Aplicando…';
+  function renderMessages() {
+    if (!messages.length) {
+      msgBox.innerHTML = `
+        <div class="ai-msg assistant">
+          <strong>Olá! Sou o assistente do Ritmo.</strong>
+          <p style="margin:6px 0 8px;">Posso criar ou editar seus exercícios e rotinas de treino. Experimente:</p>
+          <div class="chips" style="margin:0;">
+            <div class="chip" data-chat-preset="Crie uma rotina de Peito e Tríceps com 4 exercícios, 3 séries de 10 repetições e 90s de descanso.">Criar rotina Peito/Tríceps</div>
+            <div class="chip" data-chat-preset="Crie o exercício Elevação pélvica na máquina para glúteos com dicas de postura.">Criar exercício novo</div>
+            <div class="chip" data-chat-preset="Crie uma divisão completa A/B (Superior e Inferior) usando os exercícios do catálogo.">Divisão A/B completa</div>
+          </div>
+        </div>
+      `;
+      msgBox.querySelectorAll('[data-chat-preset]').forEach(c => {
+        c.onclick = () => {
+          input.value = c.dataset.chatPreset;
+          input.focus();
+        };
+      });
+      return;
+    }
+
+    msgBox.innerHTML = messages.map((m, idx) => `
+      <div class="ai-msg ${m.role}">
+        <div>${esc(m.text)}</div>
+        ${m.plan ? renderPlanHtml(m.plan, idx, m.planState || 'pending') : ''}
+        <span class="ai-msg-time">${esc(m.time || '')}</span>
+      </div>
+    `).join('') + (busy ? `<div class="ai-msg assistant"><span class="muted">Consultando IA Groq…</span></div>` : '');
+
+    msgBox.scrollTop = msgBox.scrollHeight;
+
+    msgBox.querySelectorAll('[data-chat-apply]').forEach(btn => {
+      btn.onclick = async () => {
+        const idx = +btn.dataset.chatApply;
+        const msg = messages[idx];
+        if (!msg || !msg.plan) return;
+        btn.disabled = true;
+        btn.textContent = 'Aplicando…';
         try {
-          const res = await api('ai/apply', 'POST', currentPlan);
+          const res = await api('ai/apply', 'POST', msg.plan);
           const count =
             (res.created_exercises?.length || 0) +
             (res.updated_exercises?.length || 0) +
             (res.created_routines?.length || 0) +
             (res.updated_routines?.length || 0);
-          dialog.close();
+          msg.planState = 'applied';
+          saveHistory();
+          renderMessages();
           router();
           notify(`IA aplicou ${count} alteração(ões) com sucesso!`, 'success');
         } catch (err) {
           notify(err.message, 'danger');
-          applyBtn.disabled = false;
-          applyBtn.textContent = 'Aplicar no Ritmo ✓';
+          btn.disabled = false;
+          btn.textContent = 'Aplicar no Ritmo ✓';
         }
       };
-    }
+    });
 
-    const discardBtn = $('#btn-ai-discard');
-    if (discardBtn) {
-      discardBtn.onclick = () => {
-        currentPlan = null;
-        renderPlanPreview(null);
+    msgBox.querySelectorAll('[data-chat-discard]').forEach(btn => {
+      btn.onclick = () => {
+        const idx = +btn.dataset.chatDiscard;
+        if (messages[idx]) {
+          messages[idx].planState = 'discarded';
+          saveHistory();
+          renderMessages();
+        }
       };
+    });
+  }
+
+  async function refreshStatus() {
+    try {
+      aiStatus = await api('ai/status');
+    } catch {}
+    if (metaEl) {
+      metaEl.textContent = aiStatus.configured
+        ? `${aiStatus.model} · Conectado`
+        : 'Chave Groq não configurada';
+    }
+    if (sendBtn) sendBtn.disabled = !aiStatus.configured || busy;
+  }
+
+  function toggleChat(forceState) {
+    const willOpen = typeof forceState === 'boolean' ? forceState : popup.hidden;
+    popup.hidden = !willOpen;
+    fab.setAttribute('aria-expanded', String(willOpen));
+    if (willOpen) {
+      refreshStatus();
+      renderMessages();
+      setTimeout(() => input.focus(), 50);
     }
   }
 
-  dialogContent.innerHTML = `
-    <span class="eyebrow">Assistente IA · Groq Free Tier</span>
-    <h2>Criar ou Editar com IA</h2>
-    <p class="muted" style="margin-top:-8px;">
-      <small>Modelo: <strong>${esc(status.model)}</strong> · Status: ${status.configured ? '<span style="color:var(--success);">Configurado ✓</span>' : '<span style="color:var(--danger-ink);">Chave não configurada</span>'}</small>
-    </p>
+  fab.onclick = () => toggleChat();
+  closeBtn.onclick = () => toggleChat(false);
+  clearBtn.onclick = async () => {
+    if (!messages.length) return;
+    if (!await confirmAction('Limpar o histórico de conversas com a IA?')) return;
+    messages = [];
+    saveHistory();
+    renderMessages();
+  };
 
-    <div class="chips" style="margin-top:10px;">
-      <div class="chip" data-ai-preset="Crie uma rotina de Peito e Tríceps com 4 exercícios, 3 séries de 10 repetições e 90s de descanso.">Criar rotina Peito/Tríceps</div>
-      <div class="chip" data-ai-preset="Crie o exercício Elevação pélvica na máquina para posterior e glúteos com dicas de postura.">Criar exercício novo</div>
-      <div class="chip" data-ai-preset="Crie uma divisão completa A/B (Superior e Inferior) usando os exercícios do catálogo.">Divisão A/B completa</div>
-    </div>
-
-    <form id="ai-prompt-form">
-      <label for="ai-prompt">O que você quer criar ou editar?</label>
-      <textarea id="ai-prompt" required rows="3" placeholder="Ex: Crie uma rotina de Costas e Bíceps, ou edite minha rotina Treino A trocando o descanso para 60s..."></textarea>
-      <div class="actions" style="margin-top:12px;">
-        <button type="submit" id="btn-ai-generate" ${status.configured ? '' : 'disabled'}>✦ Gerar proposta com IA</button>
-      </div>
-    </form>
-
-    <div id="ai-preview-area"></div>
-  `;
-
-  dialogContent.querySelectorAll('[data-ai-preset]').forEach(chip => {
-    chip.onclick = () => {
-      $('#ai-prompt').value = chip.dataset.aiPreset;
-      $('#ai-prompt').focus();
-    };
+  input.addEventListener('keydown', e => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      form.requestSubmit();
+    }
   });
 
-  $('#ai-prompt-form').onsubmit = async e => {
+  form.onsubmit = async e => {
     e.preventDefault();
-    const prompt = $('#ai-prompt').value.trim();
-    if (!prompt) return;
-    const btn = $('#btn-ai-generate');
-    btn.disabled = true;
-    btn.textContent = 'Consultando Groq…';
+    const prompt = input.value.trim();
+    if (!prompt || busy) return;
+
+    messages.push({ role: 'user', text: prompt, time: timeNow() });
+    input.value = '';
+    busy = true;
+    sendBtn.disabled = true;
+    saveHistory();
+    renderMessages();
+
     try {
-      currentPlan = await api('ai/plan', 'POST', { prompt });
-      renderPlanPreview(currentPlan);
+      const plan = await api('ai/plan', 'POST', { prompt });
+      messages.push({
+        role: 'assistant',
+        text: plan.summary || 'Preparei esta proposta para você revisar:',
+        plan,
+        planState: 'pending',
+        time: timeNow()
+      });
     } catch (err) {
-      notify(err.message, 'danger');
+      messages.push({
+        role: 'assistant',
+        text: `Erro: ${err.message}`,
+        time: timeNow()
+      });
     } finally {
-      btn.disabled = false;
-      btn.textContent = '✦ Gerar proposta com IA';
+      busy = false;
+      sendBtn.disabled = !aiStatus.configured;
+      saveHistory();
+      renderMessages();
     }
   };
 }
@@ -2180,9 +2395,8 @@ async function boot() {
   dialog.addEventListener('close', () => {
     if (window.RitmoAnimations) window.RitmoAnimations.stopActiveAnimation();
   });
-  const aiBtn = $('#open-ai-assistant');
-  if (aiBtn) aiBtn.onclick = () => openAIAssistant();
   initTimer();
+  initAIChatWidget();
 
   try {
     const authData = await api('auth');

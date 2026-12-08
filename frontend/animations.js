@@ -1,7 +1,7 @@
 'use strict';
 
 // ---------------------------------------------------------------------------
-// Ritmo — Player de Animações 3D Anatômicas (GIFs 3D Locais com Pausa Real)
+// Ritmo — Player de Animações 3D Fluidas (MP4 24fps Local com Pausa e 0.5x)
 // ---------------------------------------------------------------------------
 window.RitmoAnimations = (() => {
   const ANIMATION_LABELS = {
@@ -25,7 +25,7 @@ window.RitmoAnimations = (() => {
     none: 'Sem animação (somente mapa + postura)'
   };
 
-  function resolveGif(animKey, exerciseName) {
+  function resolveMedia(animKey, exerciseName) {
     const db = window.RITMO_EXERCISE_GIFS;
     if (!db) return null;
     if (exerciseName && db.byName && db.byName[exerciseName]) {
@@ -50,8 +50,8 @@ window.RitmoAnimations = (() => {
       `;
     }
 
-    const gifUrl = resolveGif(key, exerciseName);
-    if (!gifUrl) {
+    const mediaUrl = resolveMedia(key, exerciseName);
+    if (!mediaUrl) {
       return `
         <div class="anim-stage anim-none-box">
           <span class="badge">${ANIMATION_LABELS[key]}</span>
@@ -63,53 +63,87 @@ window.RitmoAnimations = (() => {
     }
 
     const safeName = String(exerciseName || ANIMATION_LABELS[key]).replace(/"/g, '&quot;');
+    const isVideo = mediaUrl.endsWith('.mp4') || mediaUrl.endsWith('.webm');
+
     return `
       <div class="anim-stage" data-anim-stage>
         <div class="anim-header">
-          <span class="badge" data-anim-status>Em execução (3D)</span>
+          <span class="badge" data-anim-status>Em execução (3D · 24fps)</span>
           <div class="actions">
+            ${isVideo ? `<button type="button" class="secondary compact" data-anim-speed>0.5x</button>` : ''}
             <button type="button" class="secondary compact" data-anim-toggle>Pausar</button>
           </div>
         </div>
         <div class="gif-anim-viewport">
-          <img src="${gifUrl}" alt="Animação 3D: ${safeName}" class="gif-anim-img" data-gif-img>
-          <canvas class="gif-pause-canvas" data-gif-canvas hidden></canvas>
+          ${isVideo
+            ? `<video src="${mediaUrl}" autoplay loop muted playsinline class="gif-anim-img" data-anim-video aria-label="Animação 3D: ${safeName}"></video>`
+            : `<img src="${mediaUrl}" alt="Animação 3D: ${safeName}" class="gif-anim-img" data-gif-img><canvas class="gif-pause-canvas" data-gif-canvas hidden></canvas>`
+          }
         </div>
       </div>
     `;
   }
 
   function stopActiveAnimation() {
-    // GIFs nativos são limpos automaticamente quando o modal fecha
+    document.querySelectorAll('[data-anim-video]').forEach(v => {
+      try { v.pause(); } catch {}
+    });
   }
 
   function bindAnimationControls(container) {
     const stage = container.querySelector('[data-anim-stage]');
     if (!stage) return;
+    const video = stage.querySelector('[data-anim-video]');
+    const toggleBtn = stage.querySelector('[data-anim-toggle]');
+    const speedBtn = stage.querySelector('[data-anim-speed]');
+    const statusEl = stage.querySelector('[data-anim-status]');
+
+    if (video && toggleBtn) {
+      let slow = false;
+      video.play().catch(() => {});
+
+      toggleBtn.onclick = () => {
+        if (video.paused) {
+          video.play().catch(() => {});
+          toggleBtn.textContent = 'Pausar';
+          if (statusEl) statusEl.textContent = slow ? 'Em execução (0.5x)' : 'Em execução (3D · 24fps)';
+        } else {
+          video.pause();
+          toggleBtn.textContent = 'Reproduzir';
+          if (statusEl) statusEl.textContent = 'Pausado';
+        }
+      };
+
+      if (speedBtn) {
+        speedBtn.onclick = () => {
+          slow = !slow;
+          video.playbackRate = slow ? 0.5 : 1.0;
+          speedBtn.textContent = slow ? '1x' : '0.5x';
+          if (!video.paused && statusEl) {
+            statusEl.textContent = slow ? 'Em execução (0.5x)' : 'Em execução (3D · 24fps)';
+          }
+        };
+      }
+      return;
+    }
+
+    // Fallback para GIF se necessário
     const img = stage.querySelector('[data-gif-img]');
     const canvas = stage.querySelector('[data-gif-canvas]');
-    const toggleBtn = stage.querySelector('[data-anim-toggle]');
-    const statusEl = stage.querySelector('[data-anim-status]');
     if (!img || !canvas || !toggleBtn) return;
-
     let paused = false;
-
     toggleBtn.onclick = () => {
       paused = !paused;
       if (paused) {
         const w = img.naturalWidth || img.clientWidth || 360;
         const h = img.naturalHeight || img.clientHeight || 360;
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, w, h);
-        canvas.hidden = false;
-        img.hidden = true;
+        canvas.width = w; canvas.height = h;
+        canvas.getContext('2d').drawImage(img, 0, 0, w, h);
+        canvas.hidden = false; img.hidden = true;
         toggleBtn.textContent = 'Reproduzir';
         if (statusEl) statusEl.textContent = 'Pausado';
       } else {
-        canvas.hidden = true;
-        img.hidden = false;
+        canvas.hidden = true; img.hidden = false;
         toggleBtn.textContent = 'Pausar';
         if (statusEl) statusEl.textContent = 'Em execução (3D)';
       }

@@ -26,7 +26,6 @@
     <span class="brand-note">SISTEMA SOBERANO</span>
   </a>
   <div class="header-actions">
-    <button id="open-ai-assistant" class="ai-btn-header compact" type="button">✦ Assistente IA</button>
     <button id="install-app" class="secondary" hidden>Instalar aplicativo</button>
   </div>
 </header>
@@ -76,6 +75,26 @@
   <button id="timer-toggle">Pausar</button>
   <button id="timer-skip">Pular</button>
 </div>
+<button id="ai-fab" class="ai-fab" type="button" aria-label="Abrir Chat do Assistente IA" title="Assistente IA Ritmo">
+  <span aria-hidden="true">✦</span>
+</button>
+<aside id="ai-chat-popup" class="ai-chat-popup" aria-label="Chat Assistente IA" hidden>
+  <div class="ai-chat-header">
+    <div>
+      <strong>✦ Ritmo IA</strong>
+      <small id="ai-chat-meta" class="muted">Groq Free Tier</small>
+    </div>
+    <div class="actions">
+      <button type="button" id="ai-chat-clear" class="secondary compact" title="Nova conversa">Limpar</button>
+      <button type="button" id="ai-chat-close" class="secondary compact" aria-label="Fechar chat">✕</button>
+    </div>
+  </div>
+  <div id="ai-chat-messages" class="ai-chat-messages" role="log" aria-live="polite"></div>
+  <form id="ai-chat-form" class="ai-chat-form">
+    <textarea id="ai-chat-input" rows="2" placeholder="Peça para criar ou editar exercícios e rotinas..." required></textarea>
+    <button type="submit" id="ai-chat-send" aria-label="Enviar mensagem">Enviar</button>
+  </form>
+</aside>
 <footer>
   Um treino de cada vez. <span>v1.0.0-beta.1 · Sistema Soberano de Treinos.</span>
 </footer>
