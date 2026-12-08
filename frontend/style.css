@@ -47,3 +47,54 @@ nav a{display:flex;align-items:center;gap:7px}nav a svg{width:18px;height:18px;f
 /* WCAG touch targets */
 .compact{min-height:36px;padding:8px 12px}
 .calendar button{min-height:42px}
+
+/* Mapa Muscular Anatômico Realista & Interativo */
+.anatomy-wrap{background:#151515;border:1px solid var(--line);border-radius:14px;padding:12px;margin:10px 0}
+.anatomy-wrap.is-compact{padding:8px;margin:6px 0}
+.anatomy-hover-bar{text-align:center;font-size:12px;color:var(--lime);min-height:20px;margin-bottom:8px;font-weight:600}
+.anatomy-figures{display:grid;grid-template-columns:1fr 1fr;gap:10px;align-items:center}
+.anatomy-figure{text-align:center}
+.anatomy-figure svg{width:100%;max-height:330px;display:block;margin:0 auto}
+.anatomy-wrap.is-compact .anatomy-figure svg{max-height:150px}
+.anatomy-view-label{display:block;font-size:11px;letter-spacing:1.2px;text-transform:uppercase;color:var(--muted);margin-bottom:4px}
+.anatomy-outline{fill:none;stroke:#4a4a4a;stroke-width:3;stroke-linejoin:round;pointer-events:none}
+.anatomy-base-part{fill:#262626;stroke:#383838;stroke-width:1.5;pointer-events:none}
+.anatomy-hair{fill:#1a1a1a;pointer-events:none}
+.muscle-region{fill:#363636;stroke:#1a1a1a;stroke-width:1.5;transition:fill .18s,filter .18s}
+.muscle-region.is-clickable{cursor:pointer}
+.muscle-region.is-clickable:hover,.muscle-region.is-hover{fill:#FFD70099}
+.muscle-region.is-primary{fill:#FFD700;filter:drop-shadow(0 0 6px rgba(255,215,0,.45))}
+.muscle-region.is-secondary{fill:#FF9F43;fill-opacity:.82}
+.anatomy-legend{margin-top:12px;padding-top:10px;border-top:1px solid #333;display:flex;flex-direction:column;gap:8px;font-size:12px}
+.legend-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.legend-dot{width:11px;height:11px;border-radius:50%;display:inline-block;flex-shrink:0}
+.legend-dot.primary{background:#FFD700}
+.legend-dot.secondary{background:#FF9F43}
+.legend-tags{display:flex;gap:6px;flex-wrap:wrap}
+.muscle-tag{font-size:11px;font-weight:600;padding:3px 9px;border-radius:12px}
+.muscle-tag.primary{background:#FFD70022;color:#FFD700;border:1px solid #FFD70066}
+.muscle-tag.secondary{background:#FF9F4322;color:#FF9F43;border:1px solid #FF9F4366}
+
+/* Layout fixo do Mapa Muscular na aba Exercícios */
+.catalog-layout{display:grid;grid-template-columns:360px minmax(0,1fr);gap:20px;align-items:start}
+.catalog-map-panel{position:sticky;top:18px;padding:16px}
+@media(max-width:920px){.catalog-layout{grid-template-columns:1fr}.catalog-map-panel{position:static}}
+
+/* Animação 3D Anatômica (GIFs locais com pausa instantânea) */
+.anim-stage{background:#151515;border:1px solid var(--line);border-radius:14px;padding:12px;margin:10px 0}
+.anim-none-box{padding:18px;text-align:center}
+.anim-header{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:8px;flex-wrap:wrap}
+.gif-anim-viewport{width:100%;background:#FFFFFF;border-radius:12px;overflow:hidden;border:1px solid #333;display:grid;place-items:center;min-height:220px}
+.gif-anim-img,.gif-pause-canvas{width:100%;max-height:300px;object-fit:contain;display:block}
+.active-frame-btn{border-color:var(--lime)!important;color:var(--lime)!important}
+
+.guide-grid{display:grid;grid-template-columns:1fr 1fr;gap:14px;align-items:start}
+@media(max-width:680px){.guide-grid{grid-template-columns:1fr}}
+
+/* Assistente IA Groq */
+.ai-plan-box{background:#151515;border:1px solid #FFD70066;border-radius:14px;padding:16px;margin-top:16px}
+.ai-plan-section{margin-top:12px;padding-top:10px;border-top:1px solid #333}
+.ai-plan-section h4{margin:0 0 8px;font-size:13px;color:var(--lime);text-transform:uppercase;letter-spacing:1px}
+.ai-plan-item{background:var(--card);border:1px solid #3a3a3a;border-radius:10px;padding:10px 12px;margin-bottom:8px;font-size:13px}
+.ai-btn-header{background:linear-gradient(135deg,#FFD700,#FFB300);color:#111;font-weight:700}
+

@@ -24,19 +24,24 @@ const confirmDialog = $('#confirm-dialog');
 const MUSCLE_LABELS = {
   peito: 'Peito',
   costas: 'Costas',
-  quadriceps: 'Quadríceps',
-  posterior: 'Posterior',
+  trapezio: 'Trapézio',
+  lombar: 'Lombar',
   ombros: 'Ombros',
   biceps: 'Bíceps',
   triceps: 'Tríceps',
+  antebraco: 'Antebraço',
   abdomen: 'Abdômen',
+  quadriceps: 'Quadríceps',
+  posterior: 'Posterior',
+  gluteos: 'Glúteos',
   panturrilha: 'Panturrilha',
   outro: 'Outro'
 };
 
 const MUSCLE_ORDER = [
-  'peito', 'costas', 'quadriceps', 'posterior',
-  'ombros', 'biceps', 'triceps', 'abdomen', 'panturrilha', 'outro'
+  'peito', 'costas', 'trapezio', 'lombar', 'ombros',
+  'biceps', 'triceps', 'antebraco', 'abdomen',
+  'quadriceps', 'posterior', 'gluteos', 'panturrilha', 'outro'
 ];
 
 function esc(str) {
@@ -687,10 +692,11 @@ async function routinesView() {
               <span class="badge">${esc(r.target_muscle_groups ? r.target_muscle_groups.split(',').map(m => MUSCLE_LABELS[m] || m).join(', ') : 'Geral')}</span>
             </div>
             <ol class="routine-list">
-              ${r.items.map(it => `<li><strong>${esc(it.name)}</strong>: ${it.sets} séries × ${it.reps} reps (descanso ${it.rest}s)</li>`).join('')}
+              ${r.items.map((it, idx) => `<li><strong>${esc(it.name)}</strong>: ${it.sets} séries × ${it.reps} reps (descanso ${it.rest}s) <button type="button" class="secondary compact" style="margin-left:6px;font-size:11px;padding:3px 8px;min-height:26px;" data-rot-guide="${r.id}:${idx}">Ver execução</button></li>`).join('')}
             </ol>
             <div class="actions">
               <button data-start="${r.id}">Treinar Agora</button>
+              <button class="secondary compact" data-rot-map="${r.id}">Mapa Muscular</button>
               <button class="secondary compact" data-edit="${r.id}">Editar</button>
               <button class="danger compact" data-delete="${r.id}">Excluir</button>
             </div>
@@ -701,6 +707,30 @@ async function routinesView() {
   `;
 
   $('#btn-new-routine').onclick = () => openRoutineEditor();
+
+  document.querySelectorAll('[data-rot-guide]').forEach(b => {
+    b.onclick = () => {
+      const [rid, idx] = b.dataset.rotGuide.split(':').map(Number);
+      const routine = routines.find(r => r.id === rid);
+      const item = routine && routine.items[idx];
+      if (item) openExerciseGuide(item);
+    };
+  });
+
+  document.querySelectorAll('[data-rot-map]').forEach(b => {
+    b.onclick = () => {
+      const routine = routines.find(r => r.id === +b.dataset.rotMap);
+      if (!routine) return;
+      const primaries = routine.items.map(i => i.muscle_group).filter(Boolean);
+      const secondaries = routine.items.flatMap(i => (i.secondary_muscles || '').split(',')).filter(Boolean);
+      dialogContent.innerHTML = `
+        <span class="eyebrow">Mapa da Rotina</span>
+        <h2>${esc(routine.name)}</h2>
+        ${window.RitmoAnatomy ? window.RitmoAnatomy.renderMuscleMap(primaries, secondaries) : ''}
+      `;
+      dialog.showModal();
+    };
+  });
 
   document.querySelectorAll('[data-start]').forEach(b => {
     b.onclick = async () => {
@@ -985,6 +1015,8 @@ async function workoutView() {
     return;
   }
 
+  const [catalog] = await Promise.all([api('exercises')]);
+  const exById = new Map(catalog.map(e => [e.id, e]));
   const w = active;
   main.innerHTML = heading('Treino Ativo: ' + w.routine_name, 'As cargas anteriores já foram pré-preenchidas. Marque cada série concluída.') + `
     <div class="row" style="margin-bottom:18px;">
@@ -1000,7 +1032,10 @@ async function workoutView() {
         <div class="card" data-workout-item="${it.id}">
           <div class="row">
             <h3>${it.position + 1}. ${esc(it.name)}</h3>
-            <button class="secondary compact" data-rest-timer="${it.rest}">Descanso (${it.rest}s)</button>
+            <div class="actions">
+              <button type="button" class="secondary compact" data-workout-guide="${itemIdx}">Execução</button>
+              <button class="secondary compact" data-rest-timer="${it.rest}">Descanso (${it.rest}s)</button>
+            </div>
           </div>
           
           <div class="set-row set-head">
@@ -1031,6 +1066,20 @@ async function workoutView() {
       <textarea id="workout-general-notes" placeholder="Como foi o treino, energia, sensações...">${esc(w.notes || '')}</textarea>
     </section>
   `;
+
+  document.querySelectorAll('[data-workout-guide]').forEach(b => {
+    b.onclick = () => {
+      const it = w.items[+b.dataset.workoutGuide];
+      const full = (it && it.exercise_id && exById.get(it.exercise_id)) || {
+        name: it ? it.name : 'Exercício',
+        muscle_group: 'outro',
+        secondary_muscles: '',
+        animation_key: 'cardio_stretch',
+        instructions: ''
+      };
+      openExerciseGuide(full);
+    };
+  });
 
   document.querySelectorAll('[data-rest-timer]').forEach(b => {
     b.onclick = () => startTimer(+b.dataset.restTimer);
@@ -1131,18 +1180,21 @@ async function workoutView() {
 }
 
 // ---------------------------------------------------------------------------
-// VIEW 4: Biometria e Fotos de Evolução Física (#biometria) (PONTO 2 e PONTO 4)
+// VIEW 4: Biometria, Fotos e Evolução dos Exercícios (#biometria)
 // ---------------------------------------------------------------------------
 async function biometricsView() {
-  const [metrics, photos] = await Promise.all([
+  const [metrics, photos, exercises] = await Promise.all([
     api('metrics/weight'),
-    api('evolution/photos')
+    api('evolution/photos'),
+    api('exercises')
   ]);
 
-  main.innerHTML = heading('Evolução Física & Biometria', 'Acompanhamento soberano de peso corporal e fotos de progresso.') + `
-    <!-- PONTO 6: Sem barras de pesquisa redundantes nesta aba -->
+  let selectedExId = exercises.length ? exercises[0].id : null;
+  let chartMetric = 'load'; // 'load' (carga máxima) | 'volume' (volume total)
+
+  main.innerHTML = heading('Evolução Física & Treinos', 'Acompanhamento de peso corporal, fotos de progresso e evolução de cargas nos exercícios.') + `
     <div class="grid">
-      <!-- Módulo 1: Peso Corporal (PONTO 4) -->
+      <!-- Módulo 1: Peso Corporal -->
       <section class="card">
         <h2>Registro de Peso Corporal</h2>
         <form id="weight-form" style="margin-bottom:20px;">
@@ -1187,7 +1239,7 @@ async function biometricsView() {
         ` : `<p class="empty">Nenhuma pesagem cadastrada. Registre seu primeiro peso acima.</p>`}
       </section>
 
-      <!-- Módulo 2: Galeria de Fotos de Evolução (PONTO 2) -->
+      <!-- Módulo 2: Galeria de Fotos de Evolução -->
       <section class="card">
         <div class="row">
           <h2>Galeria de Fotos</h2>
@@ -1211,7 +1263,134 @@ async function biometricsView() {
         ` : `<p class="empty">Nenhuma foto adicionada ainda. Adicione fotos para acompanhar sua transformação.</p>`}
       </section>
     </div>
+
+    <!-- Módulo 3: Evolução dos Exercícios em Gráfico -->
+    <section class="card" style="margin-top:20px;">
+      <div class="row" style="margin-bottom:12px;">
+        <div>
+          <h2 style="margin-bottom:4px;">Evolução dos Exercícios</h2>
+          <p class="muted" style="margin:0;"><small>Acompanhe a progressão de carga máxima e volume total por sessão concluída.</small></p>
+        </div>
+        <div class="actions">
+          <button type="button" class="secondary compact" id="btn-evo-load">Carga Máx (kg)</button>
+          <button type="button" class="secondary compact" id="btn-evo-vol">Volume Total (kg)</button>
+        </div>
+      </div>
+
+      <label for="evo-ex-select">Escolha o Exercício:</label>
+      <select id="evo-ex-select" style="margin-bottom:16px;">
+        ${exercises.map(ex => `<option value="${ex.id}" ${ex.id === selectedExId ? 'selected' : ''}>${esc(ex.name)} (${MUSCLE_LABELS[ex.muscle_group] || ex.muscle_group})</option>`).join('')}
+      </select>
+
+      <div id="evo-exercise-chart-box"><p class="muted">Carregando gráfico…</p></div>
+    </section>
   `;
+
+  async function renderExerciseEvolutionChart() {
+    const box = $('#evo-exercise-chart-box');
+    const loadBtn = $('#btn-evo-load');
+    const volBtn = $('#btn-evo-vol');
+    if (loadBtn) loadBtn.classList.toggle('active-frame-btn', chartMetric === 'load');
+    if (volBtn) volBtn.classList.toggle('active-frame-btn', chartMetric === 'volume');
+    if (!box || !selectedExId) return;
+
+    const ex = exercises.find(e => e.id === selectedExId);
+    let records = [];
+    try {
+      records = await api(`history/${selectedExId}`);
+    } catch {
+      box.innerHTML = '<p class="empty">Não foi possível carregar o histórico deste exercício.</p>';
+      return;
+    }
+
+    if (!records.length) {
+      box.innerHTML = `<p class="empty">Nenhuma série concluída registrada para <strong>${esc(ex ? ex.name : '')}</strong> ainda. Finalize um treino com este exercício para ver o gráfico de evolução.</p>`;
+      return;
+    }
+
+    // Agrupa por data de sessão: maior carga e volume total (sum reps * load)
+    const byDate = {};
+    records.forEach(r => {
+      const d = r.date.slice(0, 10);
+      if (!byDate[d]) byDate[d] = { maxLoad: 0, volume: 0, sets: 0 };
+      byDate[d].maxLoad = Math.max(byDate[d].maxLoad, r.load);
+      byDate[d].volume += r.reps * r.load;
+      byDate[d].sets += 1;
+    });
+
+    const sessions = Object.entries(byDate).sort((a, b) => a[0].localeCompare(b[0]));
+    const values = sessions.map(([, s]) => chartMetric === 'load' ? s.maxLoad : Math.round(s.volume));
+    const maxVal = Math.max(1, ...values);
+    const minVal = Math.min(...values);
+    const prLoad = Math.max(...sessions.map(([, s]) => s.maxLoad));
+    const latestVal = values[values.length - 1];
+    const firstVal = values[0];
+    const delta = Number((latestVal - firstVal).toFixed(1));
+    const unit = 'kg';
+
+    const W = 640, H = 220, padL = 56, padR = 24, padT = 24, padB = 34;
+    const plotW = W - padL - padR;
+    const plotH = H - padT - padB;
+    const span = (maxVal - minVal) || maxVal || 1;
+    const baseMin = sessions.length > 1 ? Math.max(0, minVal - span * 0.15) : 0;
+    const baseMax = maxVal + span * 0.1;
+    const range = (baseMax - baseMin) || 1;
+
+    const x = i => padL + (sessions.length === 1 ? plotW / 2 : (i * plotW) / (sessions.length - 1));
+    const y = v => padT + plotH - ((v - baseMin) / range) * plotH;
+    const fmtDate = d => d.split('-').reverse().join('/');
+
+    const pts = sessions.map(([d], i) => ({ x: x(i), y: y(values[i]), val: values[i], date: fmtDate(d) }));
+    const poly = pts.map(p => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' ');
+    const areaPath = pts.length > 1
+      ? `M ${pts[0].x.toFixed(1)} ${(padT + plotH).toFixed(1)} L ${pts.map(p => `${p.x.toFixed(1)} ${p.y.toFixed(1)}`).join(' L ')} L ${pts[pts.length - 1].x.toFixed(1)} ${(padT + plotH).toFixed(1)} Z`
+      : '';
+
+    const deltaStr = delta > 0 ? `+${delta} ${unit}` : delta < 0 ? `${delta} ${unit}` : `= 0 ${unit}`;
+    const deltaClass = delta > 0 ? 'delta-pos' : delta < 0 ? 'delta-neg' : 'delta-zero';
+
+    box.innerHTML = `
+      <div class="stats" style="margin:0 0 16px;">
+        <div class="stat"><span>Recorde (PR)</span><strong>${prLoad} kg</strong></div>
+        <div class="stat"><span>${chartMetric === 'load' ? 'Última Carga Máx' : 'Último Volume'}</span><strong>${latestVal} ${unit}</strong></div>
+        <div class="stat"><span>Evolução (${sessions.length} sessões)</span><strong><span class="delta-badge ${deltaClass}" style="font-size:15px;padding:6px 12px;">${deltaStr}</span></strong></div>
+      </div>
+
+      <svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Gráfico de evolução do exercício ${esc(ex ? ex.name : '')}">
+        <defs>
+          <linearGradient id="evoAreaGrad" x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stop-color="#FFD700" stop-opacity="0.32"/>
+            <stop offset="100%" stop-color="#FFD700" stop-opacity="0.02"/>
+          </linearGradient>
+        </defs>
+        <line x1="${padL}" y1="${padT}" x2="${W - padR}" y2="${padT}" stroke-dasharray="4"/>
+        <line x1="${padL}" y1="${padT + plotH / 2}" x2="${W - padR}" y2="${padT + plotH / 2}" stroke-dasharray="4" opacity="0.5"/>
+        <line x1="${padL}" y1="${padT + plotH}" x2="${W - padR}" y2="${padT + plotH}"/>
+        <text x="6" y="${padT + 4}">${Math.round(baseMax)} ${unit}</text>
+        <text x="6" y="${padT + plotH + 4}">${Math.round(baseMin)} ${unit}</text>
+        ${areaPath ? `<path d="${areaPath}" fill="url(#evoAreaGrad)"/>` : ''}
+        <polyline points="${poly}"/>
+        ${pts.map(p => `<circle cx="${p.x.toFixed(1)}" cy="${p.y.toFixed(1)}" r="5"><title>${p.date}: ${p.val} ${unit}</title></circle>`).join('')}
+        <text x="${padL}" y="${H - 8}">${pts[0].date}</text>
+        ${pts.length > 1 ? `<text x="${W - padR}" y="${H - 8}" text-anchor="end">${pts[pts.length - 1].date}</text>` : ''}
+      </svg>
+    `;
+  }
+
+  $('#evo-ex-select').onchange = e => {
+    selectedExId = +e.target.value;
+    renderExerciseEvolutionChart();
+  };
+  $('#btn-evo-load').onclick = () => {
+    chartMetric = 'load';
+    renderExerciseEvolutionChart();
+  };
+  $('#btn-evo-vol').onclick = () => {
+    chartMetric = 'volume';
+    renderExerciseEvolutionChart();
+  };
+
+  renderExerciseEvolutionChart();
 
   $('#weight-form').onsubmit = async e => {
     e.preventDefault();
@@ -1365,27 +1544,60 @@ function openPhotoUploader() {
 }
 
 // ---------------------------------------------------------------------------
-// VIEW 5: Catálogo de Exercícios com Chips e Busca (#exercicios) (PONTO 8)
+// VIEW 5: Catálogo de Exercícios com Mapa Muscular Fixo, Chips e Busca (#exercicios)
 // ---------------------------------------------------------------------------
 async function exercisesView() {
   const exercises = await api('exercises');
   let activeMuscle = 'todos';
   let searchTerm = '';
 
-  main.innerHTML = heading('Catálogo Anatômico de Exercícios', 'Classificação direta por grupos musculares.') + `
+  main.innerHTML = heading('Catálogo Anatômico de Exercícios', 'Clique em qualquer músculo no corpo ou use os filtros para encontrar exercícios.') + `
     <div class="row" style="margin-bottom:14px;">
       <h2 id="catalog-count">Exercícios (${exercises.length})</h2>
       <button id="btn-new-exercise">+ Novo Exercício</button>
     </div>
 
-    <!-- Filtro por Chips Anatômicos (PONTO 8) -->
-    <div class="chips" id="catalog-chips"></div>
+    <div class="catalog-layout">
+      <aside class="catalog-map-panel card">
+        <div class="row" style="margin-bottom:8px;">
+          <h3 style="margin:0;">Mapa Muscular</h3>
+          <button type="button" class="secondary compact" id="btn-clear-muscle" hidden>Limpar filtro</button>
+        </div>
+        <div id="catalog-muscle-map"></div>
+      </aside>
 
-    <!-- PONTO 6: Busca permitida nesta aba de catálogo (sem perda de foco) -->
-    <input id="catalog-search" type="search" placeholder="Buscar por nome do exercício..." style="margin:16px 0;">
+      <div class="catalog-list-panel">
+        <!-- Filtro por Chips Anatômicos -->
+        <div class="chips" id="catalog-chips"></div>
 
-    <div id="catalog-table-box"></div>
+        <!-- Busca permitida nesta aba de catálogo (sem perda de foco) -->
+        <input id="catalog-search" type="search" placeholder="Buscar por nome do exercício..." style="margin:12px 0 16px;">
+
+        <div id="catalog-table-box"></div>
+      </div>
+    </div>
   `;
+
+  function setMuscleFilter(muscle) {
+    activeMuscle = (muscle === activeMuscle && muscle !== 'todos') ? 'todos' : muscle;
+    updateMap();
+    updateChips();
+    updateTable();
+  }
+
+  function updateMap() {
+    const mapBox = $('#catalog-muscle-map');
+    const clearBtn = $('#btn-clear-muscle');
+    if (clearBtn) clearBtn.hidden = activeMuscle === 'todos';
+    if (!mapBox || !window.RitmoAnatomy) return;
+
+    mapBox.innerHTML = window.RitmoAnatomy.renderMuscleMap(
+      activeMuscle === 'todos' ? '' : activeMuscle,
+      '',
+      { interactive: true, hideLegend: true }
+    );
+    window.RitmoAnatomy.bindInteractiveMap(mapBox, group => setMuscleFilter(group));
+  }
 
   function updateChips() {
     $('#catalog-chips').innerHTML = `
@@ -1395,44 +1607,60 @@ async function exercisesView() {
       `).join('')}
     `;
     document.querySelectorAll('[data-muscle-filter]').forEach(c => {
-      c.onclick = () => {
-        activeMuscle = c.dataset.muscleFilter;
-        updateChips();
-        updateTable();
-      };
+      c.onclick = () => setMuscleFilter(c.dataset.muscleFilter);
     });
   }
 
   function updateTable() {
     const q = normalizeSearch(searchTerm);
     const filtered = exercises.filter(e => {
-      const matchM = (activeMuscle === 'todos') || (e.muscle_group === activeMuscle);
+      const secList = (e.secondary_muscles || '').split(',').map(s => s.trim()).filter(Boolean);
+      const matchM = (activeMuscle === 'todos') || (e.muscle_group === activeMuscle) || secList.includes(activeMuscle);
       const matchS = !q || normalizeSearch(e.name).includes(q);
       return matchM && matchS;
     });
 
-    $('#catalog-count').textContent = `Exercícios (${filtered.length})`;
+    const filterLabel = activeMuscle === 'todos' ? '' : ` · ${MUSCLE_LABELS[activeMuscle] || activeMuscle}`;
+    $('#catalog-count').textContent = `Exercícios (${filtered.length})${filterLabel}`;
+
     const box = $('#catalog-table-box');
     box.innerHTML = filtered.length ? `
       <table class="exercise-table">
-        <thead><tr><th>Exercício</th><th>Grupo Muscular</th><th>Equipamento</th><th>Ações</th></tr></thead>
+        <thead><tr><th>Exercício</th><th>Músculos</th><th>Equipamento</th><th>Ações</th></tr></thead>
         <tbody>
-          ${filtered.map(ex => `
+          ${filtered.map(ex => {
+            const isSecondaryMatch = activeMuscle !== 'todos' && ex.muscle_group !== activeMuscle;
+            return `
             <tr>
-              <td><strong>${esc(ex.name)}</strong> ${ex.custom ? '<span class="badge" style="font-size:10px;">Seu</span>' : ''}</td>
-              <td><span class="badge">${MUSCLE_LABELS[ex.muscle_group] || ex.muscle_group}</span></td>
+              <td>
+                <strong>${esc(ex.name)}</strong>
+                ${ex.custom ? '<span class="badge" style="font-size:10px;">Seu</span>' : ''}
+              </td>
+              <td>
+                <span class="badge">${MUSCLE_LABELS[ex.muscle_group] || ex.muscle_group}</span>
+                ${isSecondaryMatch ? `<span class="muscle-tag secondary" style="margin-left:4px;">Secundário</span>` : ''}
+              </td>
               <td class="muted"><small>${esc(ex.equipment || '—')}</small></td>
               <td>
                 <div class="actions">
+                  <button class="secondary compact" data-guide-ex="${ex.id}">Execução</button>
                   <button class="secondary compact" data-edit-ex="${ex.id}">Editar</button>
                   ${ex.custom ? `<button class="danger compact" data-del-ex="${ex.id}">✕</button>` : ''}
                 </div>
               </td>
             </tr>
-          `).join('')}
+          `;
+          }).join('')}
         </tbody>
       </table>
     ` : `<p class="empty">Nenhum exercício encontrado com esses filtros.</p>`;
+
+    box.querySelectorAll('[data-guide-ex]').forEach(b => {
+      b.onclick = () => {
+        const ex = exercises.find(x => x.id === +b.dataset.guideEx);
+        if (ex) openExerciseGuide(ex);
+      };
+    });
 
     box.querySelectorAll('[data-edit-ex]').forEach(b => {
       b.onclick = () => {
@@ -1455,6 +1683,8 @@ async function exercisesView() {
     });
   }
 
+  $('#btn-clear-muscle').onclick = () => setMuscleFilter('todos');
+  updateMap();
   updateChips();
   updateTable();
 
@@ -1468,11 +1698,22 @@ async function exercisesView() {
 }
 
 function openExerciseEditor(existing = null) {
+  let selectedSecondary = existing && existing.secondary_muscles
+    ? existing.secondary_muscles.split(',').map(s => s.trim()).filter(Boolean)
+    : [];
+  const animLabels = (window.RitmoAnimations && window.RitmoAnimations.ANIMATION_LABELS) || {};
+  const animKeys = Object.keys(animLabels);
+
   dialogContent.innerHTML = `
     <h2>${existing ? 'Editar Exercício' : 'Novo Exercício'}</h2>
     <form id="ex-form">
       <label for="ex-name">Nome do Exercício:</label>
-      <input id="ex-name" required value="${existing ? esc(existing.name) : ''}" placeholder="Ex: Supino Inclinado com Halteres">
+      <input id="ex-name" required value="${existing ? esc(existing.name) : ''}" placeholder="Ex: Face pull na corda, Agachamento sumô...">
+
+      <div class="actions" style="margin-top:8px;align-items:center;">
+        <button type="button" class="ai-btn-header compact" id="btn-ex-autofill">✦ Preencher músculos e execução (IA)</button>
+        <span class="muted" id="ex-autofill-hint" style="font-size:12px;">Não sabe o grupo ou animação? Digite o nome e clique aqui.</span>
+      </div>
 
       <label for="ex-muscle">Grupo Muscular Principal:</label>
       <select id="ex-muscle">
@@ -1481,8 +1722,26 @@ function openExerciseEditor(existing = null) {
         `).join('')}
       </select>
 
+      <label>Músculos Secundários (opcional):</label>
+      <div class="chips" id="ex-sec-chips">
+        ${MUSCLE_ORDER.filter(m => m !== 'outro').map(m => `
+          <div class="chip ${selectedSecondary.includes(m) ? 'active' : ''}" data-sec-chip="${m}">${MUSCLE_LABELS[m]}</div>
+        `).join('')}
+      </div>
+
+      <label for="ex-anim">Animação de Execução:</label>
+      <select id="ex-anim">
+        ${animKeys.map(k => `
+          <option value="${k}" ${existing && existing.animation_key === k ? 'selected' : ''}>${esc(animLabels[k])}</option>
+        `).join('')}
+      </select>
+      <small class="muted">Se o movimento não existir na lista, escolha "Sem animação" — o mapa muscular e as dicas de postura continuarão disponíveis.</small>
+
       <label for="ex-equip">Equipamento (opcional):</label>
       <input id="ex-equip" value="${existing ? esc(existing.equipment || '') : ''}" placeholder="Ex: Halteres, Barra, Máquina">
+
+      <label for="ex-instr">Dicas de Postura / Execução (opcional):</label>
+      <textarea id="ex-instr" placeholder="Ex: Mantenha a coluna neutra e controle a descida...">${existing ? esc(existing.instructions || '') : ''}</textarea>
 
       <div class="actions" style="margin-top:20px;">
         <button type="submit">Salvar Exercício</button>
@@ -1490,12 +1749,64 @@ function openExerciseEditor(existing = null) {
     </form>
   `;
 
+  function syncSecondaryChipsUI() {
+    dialogContent.querySelectorAll('[data-sec-chip]').forEach(c => {
+      c.classList.toggle('active', selectedSecondary.includes(c.dataset.secChip));
+    });
+  }
+
+  dialogContent.querySelectorAll('[data-sec-chip]').forEach(c => {
+    c.onclick = () => {
+      const m = c.dataset.secChip;
+      if (selectedSecondary.includes(m)) {
+        selectedSecondary = selectedSecondary.filter(x => x !== m);
+      } else {
+        selectedSecondary.push(m);
+      }
+      syncSecondaryChipsUI();
+    };
+  });
+
+  $('#btn-ex-autofill').onclick = async () => {
+    const name = $('#ex-name').value.trim();
+    if (!name) {
+      notify('Digite primeiro o nome do exercício.', 'danger');
+      $('#ex-name').focus();
+      return;
+    }
+    const btn = $('#btn-ex-autofill');
+    const hint = $('#ex-autofill-hint');
+    btn.disabled = true;
+    btn.textContent = 'Analisando exercício…';
+    try {
+      const res = await api('ai/exercise-suggest', 'POST', { name });
+      if (res.muscle_group) $('#ex-muscle').value = res.muscle_group;
+      selectedSecondary = Array.isArray(res.secondary_muscles) ? res.secondary_muscles : [];
+      syncSecondaryChipsUI();
+      if (res.animation_key && animLabels[res.animation_key]) $('#ex-anim').value = res.animation_key;
+      if (res.equipment) $('#ex-equip').value = res.equipment;
+      if (res.instructions) $('#ex-instr').value = res.instructions;
+      hint.textContent = res.source === 'groq'
+        ? 'Preenchido pela IA Groq! Revise e salve.'
+        : 'Preenchido pelo classificador local (offline). Revise e salve.';
+      notify('Campos preenchidos automaticamente!', 'success');
+    } catch (err) {
+      notify(err.message, 'danger');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '✦ Preencher músculos e execução (IA)';
+    }
+  };
+
   $('#ex-form').onsubmit = async e => {
     e.preventDefault();
     const payload = {
       name: $('#ex-name').value.trim(),
       muscle_group: $('#ex-muscle').value,
-      equipment: $('#ex-equip').value.trim()
+      secondary_muscles: selectedSecondary,
+      animation_key: $('#ex-anim').value,
+      equipment: $('#ex-equip').value.trim(),
+      instructions: $('#ex-instr').value.trim()
     };
     try {
       if (existing) {
@@ -1644,10 +1955,233 @@ function router() {
 }
 
 // ---------------------------------------------------------------------------
+// MODAL: Guia de Execução (Mapa Muscular + Animação + Dicas Posturais)
+// ---------------------------------------------------------------------------
+function openExerciseGuide(ex) {
+  const muscleHtml = window.RitmoAnatomy
+    ? window.RitmoAnatomy.renderMuscleMap(ex.muscle_group, ex.secondary_muscles || '')
+    : '';
+  const animHtml = window.RitmoAnimations
+    ? window.RitmoAnimations.renderExerciseAnimation(ex.animation_key || 'cardio_stretch', ex.name)
+    : '';
+
+  dialogContent.innerHTML = `
+    <span class="eyebrow">Guia de Execução &amp; Anatomia</span>
+    <h2>${esc(ex.name)}</h2>
+    ${ex.equipment ? `<p class="muted" style="margin-top:-10px;"><small>Equipamento: ${esc(ex.equipment)}</small></p>` : ''}
+    <div class="guide-grid">
+      <div>
+        <h3 style="font-size:14px;color:var(--lime);">Mapa Muscular</h3>
+        ${muscleHtml}
+      </div>
+      <div>
+        <h3 style="font-size:14px;color:var(--lime);">Animação do Movimento</h3>
+        ${animHtml}
+        ${ex.instructions ? `
+          <div class="card" style="padding:14px;margin-top:10px;">
+            <span class="eyebrow">Execução Correta</span>
+            <p style="margin:6px 0 0;font-size:13px;">${esc(ex.instructions)}</p>
+          </div>
+        ` : ''}
+      </div>
+    </div>
+  `;
+
+  if (window.RitmoAnimations) {
+    window.RitmoAnimations.bindAnimationControls(dialogContent);
+  }
+  dialog.showModal();
+}
+
+// ---------------------------------------------------------------------------
+// MODAL: Assistente IA via Groq (Free Tier) - Criar & Editar Exercícios/Rotinas
+// ---------------------------------------------------------------------------
+async function openAIAssistant() {
+  dialogContent.innerHTML = '<p class="muted">Verificando status da IA Groq…</p>';
+  dialog.showModal();
+
+  let status = { configured: false, provider: 'groq', model: 'openai/gpt-oss-120b' };
+  try {
+    status = await api('ai/status');
+  } catch {}
+
+  let currentPlan = null;
+
+  function renderPlanPreview(plan) {
+    const box = $('#ai-preview-area');
+    if (!box) return;
+    if (!plan) {
+      box.innerHTML = '';
+      return;
+    }
+
+    const totalActions =
+      (plan.create_exercises?.length || 0) +
+      (plan.update_exercises?.length || 0) +
+      (plan.create_routines?.length || 0) +
+      (plan.update_routines?.length || 0);
+
+    box.innerHTML = `
+      <div class="ai-plan-box">
+        <span class="eyebrow">Proposta da IA (Revise antes de aplicar)</span>
+        <p style="margin:6px 0 0;">${esc(plan.summary || 'Plano pronto para revisão.')}</p>
+
+        ${plan.create_exercises?.length ? `
+          <div class="ai-plan-section">
+            <h4>Novos Exercícios (${plan.create_exercises.length})</h4>
+            ${plan.create_exercises.map(e => `
+              <div class="ai-plan-item">
+                <strong>+ ${esc(e.name)}</strong>
+                <span class="badge" style="margin-left:6px;">${MUSCLE_LABELS[e.muscle_group] || e.muscle_group}</span>
+                ${e.secondary_muscles ? `<div class="muted"><small>Secundários: ${esc(e.secondary_muscles)}</small></div>` : ''}
+                ${e.instructions ? `<div class="muted"><small>${esc(e.instructions)}</small></div>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+
+        ${plan.update_exercises?.length ? `
+          <div class="ai-plan-section">
+            <h4>Edições em Exercícios (${plan.update_exercises.length})</h4>
+            ${plan.update_exercises.map(e => `
+              <div class="ai-plan-item">
+                <strong>✎ Exercício #${e.id}${e.name ? ' → ' + esc(e.name) : ''}</strong>
+                ${e.muscle_group ? `<span class="badge" style="margin-left:6px;">${MUSCLE_LABELS[e.muscle_group] || e.muscle_group}</span>` : ''}
+                ${e.instructions ? `<div class="muted"><small>${esc(e.instructions)}</small></div>` : ''}
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+
+        ${plan.create_routines?.length ? `
+          <div class="ai-plan-section">
+            <h4>Novas Rotinas (${plan.create_routines.length})</h4>
+            ${plan.create_routines.map(r => `
+              <div class="ai-plan-item">
+                <strong>+ ${esc(r.name)}</strong>
+                <ul style="margin:6px 0 0;padding-left:18px;">
+                  ${r.items.map(it => `<li>${esc(it.exercise_name || ('Exercício #' + it.exercise_id))} — ${it.sets}×${it.reps} (${it.rest}s)</li>`).join('')}
+                </ul>
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+
+        ${plan.update_routines?.length ? `
+          <div class="ai-plan-section">
+            <h4>Edições em Rotinas (${plan.update_routines.length})</h4>
+            ${plan.update_routines.map(r => `
+              <div class="ai-plan-item">
+                <strong>✎ Rotina #${r.id}${r.name ? ' → ' + esc(r.name) : ''}</strong>
+                ${r.items?.length ? `
+                  <ul style="margin:6px 0 0;padding-left:18px;">
+                    ${r.items.map(it => `<li>${esc(it.exercise_name || ('Exercício #' + it.exercise_id))} — ${it.sets}×${it.reps} (${it.rest}s)</li>`).join('')}
+                  </ul>
+                ` : ''}
+              </div>
+            `).join('')}
+          </div>
+        ` : ''}
+
+        <div class="actions" style="margin-top:16px;">
+          ${totalActions > 0 ? `<button type="button" id="btn-ai-apply">Aplicar no Ritmo ✓</button>` : '<p class="muted"><small>Nenhuma ação estruturada retornada. Tente detalhar o pedido.</small></p>'}
+          <button type="button" class="secondary" id="btn-ai-discard">Descartar</button>
+        </div>
+      </div>
+    `;
+
+    const applyBtn = $('#btn-ai-apply');
+    if (applyBtn) {
+      applyBtn.onclick = async () => {
+        applyBtn.disabled = true;
+        applyBtn.textContent = 'Aplicando…';
+        try {
+          const res = await api('ai/apply', 'POST', currentPlan);
+          const count =
+            (res.created_exercises?.length || 0) +
+            (res.updated_exercises?.length || 0) +
+            (res.created_routines?.length || 0) +
+            (res.updated_routines?.length || 0);
+          dialog.close();
+          router();
+          notify(`IA aplicou ${count} alteração(ões) com sucesso!`, 'success');
+        } catch (err) {
+          notify(err.message, 'danger');
+          applyBtn.disabled = false;
+          applyBtn.textContent = 'Aplicar no Ritmo ✓';
+        }
+      };
+    }
+
+    const discardBtn = $('#btn-ai-discard');
+    if (discardBtn) {
+      discardBtn.onclick = () => {
+        currentPlan = null;
+        renderPlanPreview(null);
+      };
+    }
+  }
+
+  dialogContent.innerHTML = `
+    <span class="eyebrow">Assistente IA · Groq Free Tier</span>
+    <h2>Criar ou Editar com IA</h2>
+    <p class="muted" style="margin-top:-8px;">
+      <small>Modelo: <strong>${esc(status.model)}</strong> · Status: ${status.configured ? '<span style="color:var(--success);">Configurado ✓</span>' : '<span style="color:var(--danger-ink);">Chave não configurada</span>'}</small>
+    </p>
+
+    <div class="chips" style="margin-top:10px;">
+      <div class="chip" data-ai-preset="Crie uma rotina de Peito e Tríceps com 4 exercícios, 3 séries de 10 repetições e 90s de descanso.">Criar rotina Peito/Tríceps</div>
+      <div class="chip" data-ai-preset="Crie o exercício Elevação pélvica na máquina para posterior e glúteos com dicas de postura.">Criar exercício novo</div>
+      <div class="chip" data-ai-preset="Crie uma divisão completa A/B (Superior e Inferior) usando os exercícios do catálogo.">Divisão A/B completa</div>
+    </div>
+
+    <form id="ai-prompt-form">
+      <label for="ai-prompt">O que você quer criar ou editar?</label>
+      <textarea id="ai-prompt" required rows="3" placeholder="Ex: Crie uma rotina de Costas e Bíceps, ou edite minha rotina Treino A trocando o descanso para 60s..."></textarea>
+      <div class="actions" style="margin-top:12px;">
+        <button type="submit" id="btn-ai-generate" ${status.configured ? '' : 'disabled'}>✦ Gerar proposta com IA</button>
+      </div>
+    </form>
+
+    <div id="ai-preview-area"></div>
+  `;
+
+  dialogContent.querySelectorAll('[data-ai-preset]').forEach(chip => {
+    chip.onclick = () => {
+      $('#ai-prompt').value = chip.dataset.aiPreset;
+      $('#ai-prompt').focus();
+    };
+  });
+
+  $('#ai-prompt-form').onsubmit = async e => {
+    e.preventDefault();
+    const prompt = $('#ai-prompt').value.trim();
+    if (!prompt) return;
+    const btn = $('#btn-ai-generate');
+    btn.disabled = true;
+    btn.textContent = 'Consultando Groq…';
+    try {
+      currentPlan = await api('ai/plan', 'POST', { prompt });
+      renderPlanPreview(currentPlan);
+    } catch (err) {
+      notify(err.message, 'danger');
+    } finally {
+      btn.disabled = false;
+      btn.textContent = '✦ Gerar proposta com IA';
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
 // Inicialização do App (PONTO 1: Bypass de Senha e Inicialização Transparente)
 // ---------------------------------------------------------------------------
 async function boot() {
   $('#close-dialog').onclick = () => dialog.close();
+  dialog.addEventListener('close', () => {
+    if (window.RitmoAnimations) window.RitmoAnimations.stopActiveAnimation();
+  });
+  const aiBtn = $('#open-ai-assistant');
+  if (aiBtn) aiBtn.onclick = () => openAIAssistant();
   initTimer();
 
   try {

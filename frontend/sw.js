@@ -1,7 +1,7 @@
 'use strict';
-const CACHE = 'ritmo-shell-v1.0.0-beta.1';
+const CACHE = 'ritmo-shell-v1.0.0-beta.1-r7';
 const SHELL = [
-  '/', '/index.html', '/style.css', '/install.js', '/app.js',
+  '/', '/index.html', '/style.css', '/install.js', '/anatomy-data.js', '/exercise-gifs.js', '/anatomy.js', '/animations.js', '/app.js',
   '/manifest.webmanifest', '/logo.svg', '/symbol.svg',
   '/icons/ritmo-192.png', '/icons/ritmo-512.png',
   '/icons/ritmo-maskable-512.png', '/icons/ritmo-apple-touch.png'

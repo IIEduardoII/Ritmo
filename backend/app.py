@@ -23,6 +23,15 @@ try:
 except ImportError:
     HAS_PILLOW = False
 
+from groq_ai import (
+    GroqAIError,
+    VALID_ANIMATION_KEYS,
+    generate_training_plan,
+    get_groq_model,
+    is_groq_configured,
+    suggest_exercise_metadata,
+)
+
 app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
 
@@ -113,6 +122,9 @@ class Exercise(Base):
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(100), unique=True)
     muscle_group: Mapped[str] = mapped_column(String(50), index=True)
+    secondary_muscles: Mapped[str] = mapped_column(String(255), default='')
+    animation_key: Mapped[str] = mapped_column(String(50), default='')
+    instructions: Mapped[str] = mapped_column(Text, default='')
     equipment: Mapped[str] = mapped_column(String(100), default='')
     notes: Mapped[str] = mapped_column(Text, default='')
     custom: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -197,10 +209,11 @@ class PushSubscription(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     user_agent: Mapped[str] = mapped_column(String(255), default='')
 
-# Standard Anatomical Muscle Groups (Taxonomia v1.0.0-beta.1)
+# Standard Anatomical Muscle Groups (Taxonomia Detalhada v1.0.0-beta.1)
 MUSCLE_GROUPS = [
-    'peito', 'costas', 'quadriceps', 'posterior',
-    'ombros', 'biceps', 'triceps', 'abdomen', 'panturrilha', 'outro'
+    'peito', 'costas', 'trapezio', 'lombar', 'ombros',
+    'biceps', 'triceps', 'antebraco', 'abdomen',
+    'quadriceps', 'posterior', 'gluteos', 'panturrilha', 'outro'
 ]
 
 CATALOG = {
@@ -215,6 +228,89 @@ CATALOG = {
     'panturrilha': ['Elevação de panturrilha em pé', 'Panturrilha no leg press', 'Panturrilha sentado'],
     'outro': ['Bicicleta ergométrica', 'Esteira / Caminhada', 'Alongamento geral']
 }
+
+# Metadados anatômicos e de execução: (secondary_muscles, animation_key, instructions)
+CATALOG_META = {
+    'Supino reto com barra': ('triceps,ombros', 'bench_press', 'Mantenha escápulas retraídas no banco e pés firmes no chão. Desça a barra controlada até a linha do peito e empurre sem perder o alinhamento dos cotovelos.'),
+    'Supino inclinado com halteres': ('ombros,triceps', 'bench_press', 'Banco entre 30° e 45°. Desça os halteres lateralmente ao peitoral superior com cotovelos levemente fechados e suba de forma controlada.'),
+    'Crucifixo na máquina': ('ombros', 'fly', 'Mantenha o peito aberto e cotovelos levemente flexionados. Aproxime os braços à frente contraindo o peitoral e retorne devagar.'),
+    'Crossover na polia': ('ombros', 'fly', 'Incline levemente o tronco à frente mantendo a coluna neutra. Traga as alças à frente do peito com cotovelos semiflexionados.'),
+    'Puxada frontal na polia': ('trapezio,biceps,antebraco,ombros', 'pulldown', 'Peito aberto e tronco firme. Puxe a barra em direção à parte superior do peito levando os cotovelos para baixo e para trás.'),
+    'Remada curvada com barra': ('trapezio,lombar,biceps,antebraco,posterior', 'row', 'Coluna neutra inclinada cerca de 45°. Puxe a barra em direção ao abdômen apertando as escápulas e controle a descida.'),
+    'Remada baixa no cabo': ('trapezio,lombar,biceps,antebraco', 'row', 'Mantenha a coluna ereta sem balançar o tronco. Puxe o triângulo até o abdômen aproximando as escápulas.'),
+    'Barra fixa': ('trapezio,biceps,antebraco,abdomen', 'pulldown', 'Segure a barra um pouco além da largura dos ombros. Puxe o corpo até o queixo passar a barra e desça controlando o movimento.'),
+    'Agachamento livre': ('gluteos,posterior,lombar,abdomen,panturrilha', 'squat', 'Pés na largura dos ombros e abdômen firme. Flexione quadril e joelhos juntos mantendo os joelhos alinhados aos pés e coluna neutra.'),
+    'Leg press 45°': ('gluteos,posterior,panturrilha', 'leg_press', 'Apoie bem lombar e quadril no encosto. Desça a plataforma até cerca de 90° nos joelhos sem tirar o quadril do banco e empurre sem travar os joelhos.'),
+    'Cadeira extensora': ('', 'leg_extension', 'Ajuste o eixo do aparelho alinhado ao joelho. Estenda totalmente as pernas com pausa curta no topo e desça devagar.'),
+    'Agachamento búlgaro': ('gluteos,posterior,abdomen', 'squat', 'Apoie o peito do pé traseiro no banco. Desça o quadril verticalmente mantendo o joelho da frente estável e suba empurrando pelo calcanhar.'),
+    'Mesa flexora': ('gluteos,panturrilha', 'leg_curl', 'Mantenha o quadril pressionado contra o banco. Flexione os joelhos levando o rolo em direção aos glúteos e retorne devagar.'),
+    'Stiff com halteres': ('gluteos,lombar,antebraco,trapezio', 'hinge', 'Joelhos levemente flexionados e coluna sempre neutra. Empurre o quadril para trás descendo os halteres rente às pernas até sentir alongar os posteriores.'),
+    'Cadeira flexora': ('panturrilha', 'leg_curl', 'Ajuste o apoio sobre as coxas para estabilizar o quadril. Puxe o rolo para trás de forma controlada e retorne sem soltar o peso.'),
+    'Elevação pélvica': ('gluteos,quadriceps,lombar,abdomen', 'hinge', 'Apoie as escápulas no banco e pés firmes no chão. Eleve o quadril até alinhar ombros, quadril e joelhos contraindo os glúteos no topo.'),
+    'Desenvolvimento com halteres': ('triceps,trapezio,abdomen', 'shoulder_press', 'Coluna firme e abdômen contraído. Empurre os halteres acima da cabeça sem hiperestender a lombar e desça até a altura das orelhas.'),
+    'Elevação lateral na polia': ('trapezio', 'lateral_raise', 'Braço levemente flexionado. Eleve lateralmente até a linha do ombro sem dar impulso com o tronco e controle a descida.'),
+    'Crucifixo inverso': ('trapezio,costas', 'lateral_raise', 'Peito apoiado ou tronco inclinado. Abra os braços para trás focando no deltoide posterior sem encolher os ombros.'),
+    'Elevação frontal': ('peito,trapezio', 'lateral_raise', 'Mantenha o tronco estável. Eleve o peso à frente até a altura dos ombros com controle total na descida.'),
+    'Rosca direta com barra': ('antebraco', 'biceps_curl', 'Cotovelos fixos ao lado do corpo. Flexione os braços levando a barra até o peito sem balançar a lombar e desça devagar.'),
+    'Rosca alternada com halteres': ('antebraco', 'biceps_curl', 'Gire a palma da mão para cima durante a subida mantendo o cotovelo estável ao lado do tronco.'),
+    'Rosca martelo': ('antebraco', 'biceps_curl', 'Mantenha as palmas voltadas uma para a outra durante toda a execução, trabalhando bíceps e antebraço sem balanço.'),
+    'Rosca Scott': ('antebraco', 'biceps_curl', 'Apoie bem os braços no banco Scott. Flexione sem tirar os cotovelos do apoio e desça quase até a extensão total com controle.'),
+    'Tríceps na polia corda': ('antebraco', 'triceps_ext', 'Cotovelos colados ao tronco. Empurre a corda para baixo afastando as pontas no final do movimento e suba de forma controlada.'),
+    'Tríceps testa com halteres': ('antebraco', 'triceps_ext', 'Deitado no banco, mantenha os braços fixos na vertical. Flexione apenas os cotovelos levando os halteres ao lado da cabeça e estenda.'),
+    'Tríceps francês': ('', 'triceps_ext', 'Mantenha os cotovelos apontados para cima e próximos à cabeça. Desça o peso atrás da nuca e estenda totalmente.'),
+    'Mergulho no banco': ('peito,ombros', 'triceps_ext', 'Mãos apoiadas na borda do banco. Desça o quadril próximo ao banco até os cotovelos chegarem a 90° e empurre para cima.'),
+    'Abdominal supra no solo': ('', 'crunch', 'Eleve as escápulas do chão contraindo o abdômen sem puxar o pescoço com as mãos. Expire na subida.'),
+    'Prancha isométrica': ('ombros,lombar,gluteos,quadriceps', 'plank', 'Alinhe cabeça, tronco e quadril sem deixar a lombar cair. Contraia abdômen e glúteos mantendo a respiração contínua.'),
+    'Abdominal infra na barra': ('antebraco', 'crunch', 'Evite balançar o corpo. Eleve os joelhos ou pernas enrolando a pelve para cima e desça lentamente.'),
+    'Abdominal na polia': ('', 'crunch', 'Ajoelhado, segure a corda junto à cabeça. Flexione a coluna enrolando o tronco para baixo usando a força do abdômen.'),
+    'Elevação de panturrilha em pé': ('', 'calf_raise', 'Apoie a ponta dos pés no degrau. Desça o calcanhar para alongar bem e suba ao máximo fazendo pausa curta no topo.'),
+    'Panturrilha no leg press': ('', 'calf_raise', 'Posicione a ponta dos pés na base da plataforma com joelhos quase estendidos. Empurre apenas com os tornozelos.'),
+    'Panturrilha sentado': ('', 'calf_raise', 'Com o apoio sobre os joelhos, faça amplitude completa subindo o máximo possível e descendo devagar.'),
+    'Bicicleta ergométrica': ('quadriceps,posterior,gluteos,panturrilha', 'cardio_stretch', 'Ajuste a altura do selim para leve flexão do joelho no ponto mais baixo. Mantenha cadência constante e postura ereta.'),
+    'Esteira / Caminhada': ('quadriceps,posterior,gluteos,panturrilha', 'cardio_stretch', 'Passada natural, ombros relaxados e olhar à frente. Controle a respiração durante todo o percurso.'),
+    'Alongamento geral': ('', 'cardio_stretch', 'Sustente cada posição de 20 a 30 segundos sem dor aguda, respirando fundo para relaxar a musculatura.'),
+}
+
+DEFAULT_ANIM_BY_GROUP = {
+    'peito': 'bench_press',
+    'costas': 'row',
+    'trapezio': 'row',
+    'lombar': 'hinge',
+    'quadriceps': 'squat',
+    'posterior': 'hinge',
+    'gluteos': 'hinge',
+    'ombros': 'shoulder_press',
+    'biceps': 'biceps_curl',
+    'triceps': 'triceps_ext',
+    'antebraco': 'biceps_curl',
+    'abdomen': 'crunch',
+    'panturrilha': 'calf_raise',
+    'outro': 'cardio_stretch',
+}
+
+def infer_exercise_meta(name: str, muscle_group: str):
+    if name in CATALOG_META:
+        return CATALOG_META[name]
+    n = (name or '').lower()
+    if 'supino' in n: return ('triceps,ombros', 'bench_press', 'Mantenha escápulas estabilizadas e controle a descida até a linha do peito.')
+    if 'crucifixo inverso' in n: return ('costas', 'lateral_raise', 'Abra os braços controladamente focando na parte posterior dos ombros.')
+    if 'crucifixo' in n or 'crossover' in n or 'voador' in n: return ('ombros', 'fly', 'Mantenha cotovelos semiflexionados e controle toda a amplitude.')
+    if 'puxada' in n or 'barra fixa' in n or 'pulldown' in n: return ('biceps,ombros', 'pulldown', 'Puxe levando os cotovelos para baixo com o peito aberto.')
+    if 'remada' in n or 'serrote' in n: return ('biceps,ombros', 'row', 'Mantenha a coluna neutra e aproxime as escápulas no final da puxada.')
+    if 'leg press' in n: return ('posterior,panturrilha', 'leg_press', 'Mantenha a lombar apoiada e controle a descida sem travar os joelhos.')
+    if 'extensora' in n: return ('', 'leg_extension', 'Estenda os joelhos com controle e segure brevemente no topo.')
+    if 'flexora' in n: return ('panturrilha', 'leg_curl', 'Mantenha o quadril estável e flexione os joelhos de forma controlada.')
+    if 'agachamento' in n or 'afundo' in n or 'passada' in n: return ('posterior,abdomen', 'squat', 'Mantenha a coluna neutra e joelhos alinhados com a ponta dos pés.')
+    if 'stiff' in n or 'terra' in n or 'pélvica' in n or 'pelvica' in n: return ('costas,abdomen', 'hinge', 'Realize o movimento a partir do quadril mantendo a coluna neutra.')
+    if 'elevação lateral' in n or 'elevacao lateral' in n or 'elevação frontal' in n or 'elevacao frontal' in n:
+        return ('', 'lateral_raise', 'Eleve os braços até a linha dos ombros sem balançar o tronco.')
+    if 'desenvolvimento' in n: return ('triceps,abdomen', 'shoulder_press', 'Empurre acima da cabeça mantendo abdômen firme e lombar neutra.')
+    if 'rosca' in n: return ('', 'biceps_curl', 'Mantenha os cotovelos estáveis ao lado do corpo durante toda a flexão.')
+    if 'tríceps' in n or 'triceps' in n or 'mergulho' in n: return ('', 'triceps_ext', 'Mantenha os cotovelos firmes e estenda totalmente os braços.')
+    if 'prancha' in n: return ('ombros,quadriceps', 'plank', 'Mantenha o corpo alinhado da cabeça aos calcanhares com abdômen contraído.')
+    if 'abdominal' in n: return ('', 'crunch', 'Contraia o abdômen controlando subida e descida sem forçar o pescoço.')
+    if 'panturrilha' in n: return ('', 'calf_raise', 'Use amplitude completa com breve pausa no ponto mais alto.')
+    return ('', DEFAULT_ANIM_BY_GROUP.get(muscle_group, 'cardio_stretch'), 'Execute o movimento de forma controlada, mantendo a respiração constante e boa postura.')
 
 SQL_TYPES = {Integer: 'INTEGER', Boolean: 'BOOLEAN', DateTime: 'DATETIME', Date: 'DATE',
              Numeric: 'NUMERIC', String: 'TEXT', Text: 'TEXT'}
@@ -271,7 +367,16 @@ def initialize_database():
         if not db.scalar(select(Exercise.id).limit(1)):
             for muscle, names in CATALOG.items():
                 for name in names:
-                    db.add(Exercise(name=name, muscle_group=muscle, legacy_muscle=muscle, custom=False))
+                    sec, anim, instr = infer_exercise_meta(name, muscle)
+                    db.add(Exercise(
+                        name=name,
+                        muscle_group=muscle,
+                        secondary_muscles=sec,
+                        animation_key=anim,
+                        instructions=instr,
+                        legacy_muscle=muscle,
+                        custom=False
+                    ))
 
         # Exercícios vindos da v1.0: o rótulo antigo (ex.: 'Braços', 'Pernas') ou migração parcial anterior
         # é ajustado pelo nome para o grupo anatômico exato (ex.: Tríceps -> triceps, Flexora -> posterior).
@@ -281,6 +386,23 @@ def initialize_database():
             if legacy not in MUSCLE_GROUPS or e.muscle_group not in MUSCLE_GROUPS or (not e.custom and expected != 'outro' and e.muscle_group != expected):
                 e.muscle_group = expected
                 e.legacy_muscle = e.muscle_group
+            # Backfill de mapa muscular, animação e instruções
+            if not e.custom and e.name in CATALOG_META:
+                sec, anim, instr = CATALOG_META[e.name]
+                if e.secondary_muscles != sec:
+                    e.secondary_muscles = sec
+                if not (e.animation_key or '').strip():
+                    e.animation_key = anim
+                if not (e.instructions or '').strip():
+                    e.instructions = instr
+            elif not (e.animation_key or '').strip() or not (e.instructions or '').strip():
+                sec, anim, instr = infer_exercise_meta(e.name, e.muscle_group)
+                if not (e.secondary_muscles or '').strip() and sec:
+                    e.secondary_muscles = sec
+                if not (e.animation_key or '').strip():
+                    e.animation_key = anim
+                if not (e.instructions or '').strip():
+                    e.instructions = instr
 
         # Treinos antigos sem session_date
         for w in db.scalars(select(Workout).where(Workout.session_date.is_(None))):
@@ -586,8 +708,32 @@ def evolution_photos_delete(id):
 # ---------------------------------------------------------------------------
 # API Routes: Catálogo Anatômico de Exercícios (PONTO 8 e PONTO 9)
 # ---------------------------------------------------------------------------
+def clean_secondary_muscles(val, primary=''):
+    if isinstance(val, list):
+        raw = val
+    elif isinstance(val, str):
+        raw = [x.strip() for x in val.split(',')]
+    else:
+        raw = []
+    out = []
+    for m in raw:
+        m = str(m or '').strip().lower()
+        if m in MUSCLE_GROUPS and m != primary and m not in out:
+            out.append(m)
+    return ','.join(out)
+
 def ex_dict(e):
-    return dict(id=e.id, name=e.name, muscle_group=e.muscle_group or 'outro', equipment=e.equipment, custom=e.custom)
+    sec, anim, instr = infer_exercise_meta(e.name, e.muscle_group or 'outro')
+    return dict(
+        id=e.id,
+        name=e.name,
+        muscle_group=e.muscle_group or 'outro',
+        secondary_muscles=(e.secondary_muscles if e.secondary_muscles is not None else sec) or '',
+        animation_key=(e.animation_key or anim or 'cardio_stretch'),
+        instructions=(e.instructions or instr or ''),
+        equipment=e.equipment,
+        custom=e.custom
+    )
 
 @app.get('/api/exercises')
 @authenticated
@@ -626,6 +772,19 @@ def exercise_edit(id=None):
         e.muscle_group = group
         e.legacy_muscle = group
         e.equipment = string(d.get('equipment', ''), 'Equipamento', 100) if d.get('equipment') else ''
+        sec_default, anim_default, instr_default = infer_exercise_meta(e.name, group)
+        if 'secondary_muscles' in d:
+            e.secondary_muscles = clean_secondary_muscles(d.get('secondary_muscles'), primary=group)
+        elif not id:
+            e.secondary_muscles = sec_default
+        if 'animation_key' in d and d.get('animation_key') in VALID_ANIMATION_KEYS:
+            e.animation_key = d.get('animation_key')
+        elif not (e.animation_key or '').strip():
+            e.animation_key = anim_default
+        if 'instructions' in d:
+            e.instructions = str(d.get('instructions') or '').strip()[:1000]
+        elif not (e.instructions or '').strip():
+            e.instructions = instr_default
         db.add(e)
         db.flush()
         return jsonify(ex_dict(e))
@@ -643,6 +802,9 @@ def routine_dict(r):
             exercise_id=i.exercise_id,
             name=i.exercise.name if i.exercise else 'Exercício',
             muscle_group=i.exercise.muscle_group if i.exercise else 'outro',
+            secondary_muscles=i.exercise.secondary_muscles if i.exercise else '',
+            animation_key=(i.exercise.animation_key if i.exercise else '') or 'cardio_stretch',
+            instructions=i.exercise.instructions if i.exercise else '',
             sets=i.sets,
             reps=i.reps,
             rest=i.rest,
@@ -1159,6 +1321,221 @@ def push_test():
             except Exception as e:
                 app.logger.warning("Módulo WebPush indisponível: %s", e)
     return jsonify(sent=sent, total=subs_count)
+
+# ---------------------------------------------------------------------------
+# API Routes: Assistente IA via Groq (Free Tier) - Criar & Editar Exercícios/Rotinas
+# ---------------------------------------------------------------------------
+@app.get('/api/ai/status')
+@authenticated
+def ai_status():
+    return jsonify(
+        configured=is_groq_configured(),
+        provider='groq',
+        model=get_groq_model()
+    )
+
+@app.post('/api/ai/plan')
+@authenticated
+def ai_plan():
+    d = data()
+    prompt = string(d.get('prompt'), 'Pedido para a IA', 1000)
+    with DB() as db:
+        ex_rows = db.scalars(select(Exercise).order_by(Exercise.muscle_group, Exercise.name)).all()
+        rot_rows = db.scalars(select(Routine).options(
+            selectinload(Routine.items).selectinload(RoutineItem.exercise)
+        ).order_by(Routine.id)).all()
+        ex_list = [ex_dict(e) for e in ex_rows]
+        rot_list = [routine_dict(r) for r in rot_rows]
+    try:
+        plan = generate_training_plan(prompt, ex_list, rot_list, MUSCLE_GROUPS)
+    except GroqAIError as err:
+        return jsonify(error=str(err)), 502
+    return jsonify(plan)
+
+@app.post('/api/ai/apply')
+@authenticated
+def ai_apply():
+    d = data()
+    create_ex = d.get('create_exercises') or []
+    update_ex = d.get('update_exercises') or []
+    create_rot = d.get('create_routines') or []
+    update_rot = d.get('update_routines') or []
+
+    if not any([create_ex, update_ex, create_rot, update_rot]):
+        raise InputError('Nenhuma alteração para aplicar.')
+
+    created_exercises = []
+    updated_exercises = []
+    created_routines = []
+    updated_routines = []
+
+    with catalog_lock, DB.begin() as db:
+        existing_ex = {e.name.strip().lower(): e for e in db.scalars(select(Exercise)).all()}
+        ex_by_id = {e.id: e for e in existing_ex.values()}
+
+        # 1. Criar novos exercícios
+        for item in create_ex:
+            if not isinstance(item, dict): continue
+            name = string(item.get('name'), 'Nome do exercício')
+            key = name.lower()
+            if key in existing_ex:
+                continue
+            group = (item.get('muscle_group') or 'outro').strip().lower()
+            if group not in MUSCLE_GROUPS:
+                group = 'outro'
+            sec_default, anim_default, instr_default = infer_exercise_meta(name, group)
+            sec = clean_secondary_muscles(item.get('secondary_muscles'), primary=group) if 'secondary_muscles' in item else sec_default
+            anim = item.get('animation_key') if item.get('animation_key') in VALID_ANIMATION_KEYS else anim_default
+            instr = str(item.get('instructions') or instr_default).strip()[:1000]
+            equip = str(item.get('equipment') or '').strip()[:100]
+            ex = Exercise(
+                name=name,
+                muscle_group=group,
+                secondary_muscles=sec,
+                animation_key=anim,
+                instructions=instr,
+                equipment=equip,
+                legacy_muscle=group,
+                custom=True
+            )
+            db.add(ex)
+            db.flush()
+            existing_ex[key] = ex
+            ex_by_id[ex.id] = ex
+            created_exercises.append(ex_dict(ex))
+
+        # 2. Editar exercícios existentes
+        for item in update_ex:
+            if not isinstance(item, dict) or not isinstance(item.get('id'), int): continue
+            ex = ex_by_id.get(item['id']) or db.get(Exercise, item['id'])
+            if not ex: continue
+            if item.get('name'):
+                new_name = string(item['name'], 'Nome do exercício')
+                if new_name.lower() != ex.name.lower() and new_name.lower() not in existing_ex:
+                    existing_ex.pop(ex.name.lower(), None)
+                    ex.name = new_name
+                    existing_ex[new_name.lower()] = ex
+            if item.get('muscle_group'):
+                g = str(item['muscle_group']).strip().lower()
+                if g in MUSCLE_GROUPS:
+                    ex.muscle_group = g
+                    ex.legacy_muscle = g
+            if 'secondary_muscles' in item and item['secondary_muscles'] is not None:
+                ex.secondary_muscles = clean_secondary_muscles(item['secondary_muscles'], primary=ex.muscle_group)
+            if 'equipment' in item and item['equipment'] is not None:
+                ex.equipment = str(item['equipment']).strip()[:100]
+            if item.get('animation_key') in VALID_ANIMATION_KEYS:
+                ex.animation_key = item['animation_key']
+            if 'instructions' in item and item['instructions'] is not None:
+                ex.instructions = str(item['instructions']).strip()[:1000]
+            updated_exercises.append(ex_dict(ex))
+
+        def resolve_exercise(ref):
+            if not isinstance(ref, dict): return None
+            eid = ref.get('exercise_id')
+            if isinstance(eid, int) and eid in ex_by_id:
+                return ex_by_id[eid]
+            ename = str(ref.get('exercise_name') or ref.get('name') or '').strip().lower()
+            if ename and ename in existing_ex:
+                return existing_ex[ename]
+            return None
+
+        # 3. Criar novas rotinas
+        for rot in create_rot:
+            if not isinstance(rot, dict): continue
+            name = string(rot.get('name'), 'Nome da rotina')
+            raw_items = rot.get('items') or []
+            r = Routine(name=name, target_muscle_groups='')
+            derived = []
+            for pos, it in enumerate(raw_items[:25]):
+                ex = resolve_exercise(it)
+                if not ex: continue
+                if ex.muscle_group in MUSCLE_GROUPS and ex.muscle_group not in derived:
+                    derived.append(ex.muscle_group)
+                r.items.append(RoutineItem(
+                    exercise=ex,
+                    position=pos,
+                    sets=integer(it.get('sets', 3), 'Séries', 1, 20),
+                    reps=integer(it.get('reps', 10), 'Repetições', 1, 1000),
+                    rest=integer(it.get('rest', 90), 'Descanso', 0, 600),
+                    target_reps=str(it.get('reps', 10))[:20]
+                ))
+            if not r.items:
+                continue
+            tmg = clean_secondary_muscles(rot.get('target_muscle_groups', ''))
+            r.target_muscle_groups = tmg or ','.join(derived)
+            db.add(r)
+            db.flush()
+            created_routines.append(routine_dict(r))
+
+        # 4. Editar rotinas existentes
+        for rot in update_rot:
+            if not isinstance(rot, dict) or not isinstance(rot.get('id'), int): continue
+            r = db.scalar(select(Routine).options(
+                selectinload(Routine.items).selectinload(RoutineItem.exercise)
+            ).where(Routine.id == rot['id']))
+            if not r: continue
+            if rot.get('name'):
+                r.name = string(rot['name'], 'Nome da rotina')
+            if rot.get('items'):
+                new_items = []
+                derived = []
+                for pos, it in enumerate(rot['items'][:25]):
+                    ex = resolve_exercise(it)
+                    if not ex: continue
+                    if ex.muscle_group in MUSCLE_GROUPS and ex.muscle_group not in derived:
+                        derived.append(ex.muscle_group)
+                    new_items.append(RoutineItem(
+                        exercise=ex,
+                        position=pos,
+                        sets=integer(it.get('sets', 3), 'Séries', 1, 20),
+                        reps=integer(it.get('reps', 10), 'Repetições', 1, 1000),
+                        rest=integer(it.get('rest', 90), 'Descanso', 0, 600),
+                        target_reps=str(it.get('reps', 10))[:20]
+                    ))
+                if new_items:
+                    r.items.clear()
+                    r.items.extend(new_items)
+                    if not rot.get('target_muscle_groups'):
+                        r.target_muscle_groups = ','.join(derived)
+            if rot.get('target_muscle_groups'):
+                tmg = clean_secondary_muscles(rot['target_muscle_groups'])
+                if tmg:
+                    r.target_muscle_groups = tmg
+            db.flush()
+            updated_routines.append(routine_dict(r))
+
+    return jsonify(
+        ok=True,
+        created_exercises=created_exercises,
+        updated_exercises=updated_exercises,
+        created_routines=created_routines,
+        updated_routines=updated_routines
+    )
+
+@app.post('/api/ai/exercise-suggest')
+@authenticated
+def ai_exercise_suggest():
+    d = data()
+    ex_name = string(d.get('name'), 'Nome do exercício', 100)
+    if is_groq_configured():
+        try:
+            suggestion = suggest_exercise_metadata(ex_name, MUSCLE_GROUPS)
+            suggestion['source'] = 'groq'
+            return jsonify(suggestion)
+        except GroqAIError:
+            pass
+    # Fallback 100% local/offline por heurística
+    guessed_group = classify_legacy(ex_name, '')
+    sec, anim, instr = infer_exercise_meta(ex_name, guessed_group)
+    return jsonify(
+        muscle_group=guessed_group,
+        secondary_muscles=[s for s in sec.split(',') if s],
+        equipment='',
+        animation_key=anim,
+        instructions=instr,
+        source='local'
+    )
 
 if __name__ == '__main__':
     app.run(host='0.0.0.0', port=8000)
