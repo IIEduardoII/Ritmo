@@ -89,6 +89,9 @@ function confirmAction(text) {
 }
 
 async function api(endpoint, method = 'GET', body = null, isForm = false) {
+  if (window.RitmoLocalAPI && window.RitmoLocalAPI.enabled) {
+    return await window.RitmoLocalAPI.request(endpoint, method, body, isForm);
+  }
   const options = {
     method,
     cache: 'no-store',
@@ -134,8 +137,64 @@ function initTimer() {
   }
 }
 
+function playRestBeep() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    [0, 0.22, 0.44].forEach((offset, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = idx === 2 ? 1046.5 : 880;
+      gain.gain.setValueAtTime(0.22, ctx.currentTime + offset);
+      gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + offset + 0.18);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(ctx.currentTime + offset);
+      osc.stop(ctx.currentTime + offset + 0.19);
+    });
+  } catch {}
+}
+
+function fireRestFinishedNotification() {
+  const title = 'Ritmo · Descanso concluído!';
+  const body = 'Hora de começar a próxima série.';
+  playRestBeep();
+  if (navigator.vibrate) navigator.vibrate([250, 120, 250, 120, 400]);
+
+  // Ponte nativa do APK Android (funciona 100% offline com canal de alta prioridade)
+  if (window.RitmoAndroid && typeof window.RitmoAndroid.notifyRestFinished === 'function') {
+    try {
+      window.RitmoAndroid.notifyRestFinished(title, body);
+      return;
+    } catch {}
+  }
+
+  // PWA / Navegador (Service Worker ou Notification API)
+  if ('Notification' in window && Notification.permission === 'granted') {
+    if ('serviceWorker' in navigator && navigator.serviceWorker.ready) {
+      navigator.serviceWorker.ready
+        .then(reg => reg.showNotification(title, {
+          body,
+          icon: '/icons/ritmo-192.png',
+          badge: '/icons/ritmo-192.png',
+          tag: 'ritmo-rest-done',
+          renotify: true,
+          vibrate: [250, 120, 250, 120, 400]
+        }))
+        .catch(() => { try { new Notification(title, { body }); } catch {} });
+    } else {
+      try { new Notification(title, { body }); } catch {}
+    }
+  }
+}
+
 function startTimer(seconds) {
   if (!seconds || seconds <= 0) return;
+  if ('Notification' in window && Notification.permission === 'default' && !(window.RitmoAndroid)) {
+    Notification.requestPermission().catch(() => {});
+  }
   timerEnd = Date.now() + seconds * 1000;
   timerPaused = false;
   localStorage.setItem('ritmo.timerEnd', timerEnd);
@@ -167,7 +226,7 @@ function runTimer() {
 
     if (diff <= 0) {
       stopTimer();
-      if (navigator.vibrate) navigator.vibrate([250, 150, 250]);
+      fireRestFinishedNotification();
       notify('Descanso concluído! Hora da próxima série.', 'success');
     }
   };
@@ -366,14 +425,15 @@ async function dashboardView() {
     </section>
   `;
 
-  let active, monthData, routines, monthWorkouts, todayState;
+  let active, monthData, routines, monthWorkouts, todayState, weekMuscles;
   try {
-    [active, monthData, routines, monthWorkouts, todayState] = await Promise.all([
+    [active, monthData, routines, monthWorkouts, todayState, weekMuscles] = await Promise.all([
       api('workouts/active'),
       api(`calendar/month?month=${selectedMonth}`),
       api('routines'),
       api(`workouts?month=${selectedMonth}`),
-      api(`calendar/day/${todayStr}`)
+      api(`calendar/day/${todayStr}`),
+      api('calendar/week-muscles').catch(() => ({ days: 7, workouts_count: 0, primary: [], secondary: [] }))
     ]);
   } catch (err) {
     main.innerHTML = heading('Treino de hoje', 'Falha ao consultar o servidor local.') + `
@@ -449,6 +509,30 @@ async function dashboardView() {
     heroActionHtml = `<button type="button" class="secondary" id="btn-hero-view-done">Ver treino concluído</button>`;
   }
 
+  const quickStartHtml = (!active) ? `
+    <section class="quick-start-strip" aria-label="Início rápido de treino">
+      <div class="quick-start-head">
+        <span class="eyebrow">⚡ Início rápido · 1 toque</span>
+      </div>
+      <div class="quick-start-row">
+        <button type="button" class="quick-start-btn quick-start-free" id="btn-start-free-home">
+          <strong>⚡ Treino Livre</strong>
+          <small>Sem rotina · Monte na hora →</small>
+        </button>
+        ${routines.map(r => `
+          <button type="button" class="quick-start-btn" data-start-routine="${r.id}">
+            <strong>${esc(r.name)}</strong>
+            <small>${r.items.length} exerc. · Iniciar →</small>
+          </button>
+        `).join('')}
+      </div>
+    </section>
+  ` : '';
+
+  const weekMapHtml = window.RitmoAnatomy
+    ? window.RitmoAnatomy.renderMuscleMap(weekMuscles.primary || [], weekMuscles.secondary || [])
+    : '';
+
   main.innerHTML = heading('Treino de hoje', 'Constância vira evolução.') + `
     <section class="${heroClass}">
       <div>
@@ -457,6 +541,22 @@ async function dashboardView() {
         <p>${heroDesc}</p>
       </div>
       ${heroActionHtml}
+    </section>
+
+    ${quickStartHtml}
+
+    <section class="card week-muscle-card" style="margin-bottom:20px;">
+      <div class="row">
+        <div>
+          <span class="eyebrow">Últimos 7 dias</span>
+          <h2 style="margin:2px 0 0;">Mapa Muscular da Semana</h2>
+        </div>
+        <span class="badge">${weekMuscles.workouts_count || 0} treino${(weekMuscles.workouts_count || 0) === 1 ? '' : 's'}</span>
+      </div>
+      ${(weekMuscles.primary && weekMuscles.primary.length)
+        ? `<div style="margin-top:12px;">${weekMapHtml}</div>`
+        : `<p class="muted" style="margin:12px 0 6px;"><small>Nenhum treino finalizado nos últimos 7 dias. Assim que você concluir uma sessão, os músculos trabalhados aparecerão destacados abaixo:</small></p><div>${weekMapHtml}</div>`
+      }
     </section>
 
     <div class="stats">
@@ -535,18 +635,34 @@ async function dashboardView() {
     btn.onclick = () => openCalendarDay(btn.dataset.calDay);
   });
 
+  const startFreeHomeBtn = $('#btn-start-free-home');
+  if (startFreeHomeBtn) {
+    startFreeHomeBtn.onclick = async () => {
+      startFreeHomeBtn.disabled = true;
+      try {
+        activeWorkout = await api('workouts', 'POST', { name: 'Treino Livre' });
+        location.hash = '#treino';
+      } catch (err) {
+        notify(err.message, 'danger');
+        startFreeHomeBtn.disabled = false;
+      }
+    };
+  }
+
   document.querySelectorAll('[data-start-routine]').forEach(btn => {
     btn.onclick = async () => {
       if (activeWorkout) {
         location.hash = '#treino';
         return;
       }
+      btn.disabled = true;
       try {
         const w = await api('workouts', 'POST', { routine_id: +btn.dataset.startRoutine });
         activeWorkout = w;
         location.hash = '#treino';
       } catch (err) {
         notify(err.message, 'danger');
+        btn.disabled = false;
       }
     };
   });
@@ -760,12 +876,15 @@ async function openCalendarDay(dateStr) {
 // VIEW 2: Rotinas Anatômicas (#rotinas)
 // ---------------------------------------------------------------------------
 async function routinesView() {
-  const routines = await api('routines');
+  const [routines, allExercises] = await Promise.all([api('routines'), api('exercises')]);
 
   main.innerHTML = heading('Rotinas de Treino', 'Organize suas sessões por grupos musculares anatômicos.') + `
     <div class="row" style="margin-bottom:20px;">
       <h2>Minhas Fichas</h2>
-      <button id="btn-new-routine">+ Nova Rotina</button>
+      <div class="actions">
+        <button id="btn-quick-routine" class="secondary">⚡ Criação Rápida</button>
+        <button id="btn-new-routine">+ Nova Rotina</button>
+      </div>
     </div>
 
     ${routines.length ? `
@@ -781,6 +900,7 @@ async function routinesView() {
             </ol>
             <div class="actions">
               <button data-start="${r.id}">Treinar Agora</button>
+              <button class="secondary compact" data-quick-add-ex="${r.id}">+ Exercício</button>
               <button class="secondary compact" data-rot-map="${r.id}">Mapa Muscular</button>
               <button class="secondary compact" data-edit="${r.id}">Editar</button>
               <button class="danger compact" data-delete="${r.id}">Excluir</button>
@@ -788,10 +908,48 @@ async function routinesView() {
           </div>
         `).join('')}
       </div>
-    ` : `<p class="empty">Nenhuma rotina encontrada. Comece criando sua primeira rotina!</p>`}
+    ` : `<p class="empty">Nenhuma rotina encontrada. Comece criando sua primeira rotina ou use a Criação Rápida!</p>`}
   `;
 
   $('#btn-new-routine').onclick = () => openRoutineEditor();
+  $('#btn-quick-routine').onclick = () => openQuickRoutineCreator(allExercises);
+
+  document.querySelectorAll('[data-quick-add-ex]').forEach(b => {
+    b.onclick = () => {
+      const routine = routines.find(r => r.id === +b.dataset.quickAddEx);
+      if (!routine) return;
+      openExerciseSelector(allExercises, async pickedList => {
+        if (pickedList && pickedList.length) {
+          const mergedItems = [
+            ...routine.items.map(it => ({
+              exercise_id: it.exercise_id,
+              sets: it.sets,
+              reps: it.reps,
+              rest: it.rest
+            })),
+            ...pickedList.map(ex => ({ exercise_id: ex.id, sets: 3, reps: 10, rest: 90 }))
+          ];
+          const groups = new Set((routine.target_muscle_groups || '').split(',').filter(Boolean));
+          pickedList.forEach(ex => { if (ex.muscle_group) groups.add(ex.muscle_group); });
+          try {
+            await api(`routines/${routine.id}`, 'PUT', {
+              name: routine.name,
+              target_muscle_groups: [...groups].join(','),
+              items: mergedItems
+            });
+            dialog.close();
+            routinesView();
+            notify(`${pickedList.length} exercício(s) adicionado(s) em "${routine.name}"!`, 'success');
+            return;
+          } catch (err) {
+            notify(err.message, 'danger');
+          }
+        }
+        dialog.close();
+      }, { multi: true, title: `Adicionar em: ${routine.name}`, doneLabel: 'Salvar na rotina' });
+      dialog.showModal();
+    };
+  });
 
   document.querySelectorAll('[data-rot-guide]').forEach(b => {
     b.onclick = () => {
@@ -850,6 +1008,43 @@ async function routinesView() {
   });
 }
 
+// Criação Rápida de Rotina: nome + seleção múltipla imediata com preview de mapa/execução
+function openQuickRoutineCreator(allExercises, preselectedEx = null) {
+  let rotName = '';
+  const initialPicked = preselectedEx ? [preselectedEx] : [];
+  openExerciseSelector(allExercises, async picked => {
+    if (!picked || !picked.length) {
+      dialog.close();
+      return;
+    }
+    const nameEl = $('#quick-rot-name');
+    const finalName = ((nameEl && nameEl.value) || rotName || '').trim() || `Treino ${MUSCLE_LABELS[picked[0].muscle_group] || 'Rápido'}`;
+    const groups = [...new Set(picked.map(e => e.muscle_group).filter(Boolean))];
+    try {
+      await api('routines', 'POST', {
+        name: finalName,
+        target_muscle_groups: groups.join(','),
+        items: picked.map(ex => ({ exercise_id: ex.id, sets: 3, reps: 10, rest: 90 }))
+      });
+      dialog.close();
+      if (location.hash === '#rotinas') routinesView();
+      notify(`Rotina "${finalName}" criada com ${picked.length} exercício(s)!`, 'success');
+    } catch (err) {
+      notify(err.message, 'danger');
+    }
+  }, {
+    multi: true,
+    initialPicked,
+    title: '⚡ Criar Rotina Rápida',
+    doneLabel: 'Criar Rotina',
+    extraHeaderHtml: `
+      <label for="quick-rot-name" style="margin-top:6px;">Nome da rotina (opcional):</label>
+      <input id="quick-rot-name" type="text" placeholder="Ex: Treino A - Peito e Tríceps" maxlength="100" style="margin-bottom:8px;">
+    `
+  });
+  dialog.showModal();
+}
+
 // Modal do Editor de Rotinas com Filtro por Chips Anatômicos (PONTO 8 e PONTO 9)
 async function openRoutineEditor(existing = null) {
   const exercises = await api('exercises');
@@ -880,7 +1075,7 @@ async function openRoutineEditor(existing = null) {
 
         <div class="row" style="margin-top:20px;">
           <h3>Exercícios da Rotina (${selectedItems.length})</h3>
-          <button type="button" class="secondary compact" id="btn-add-ex">+ Adicionar Exercício</button>
+          <button type="button" class="secondary compact" id="btn-add-ex">+ Adicionar Exercícios</button>
         </div>
 
         <div id="routine-items-box" style="margin:12px 0;">
@@ -894,7 +1089,7 @@ async function openRoutineEditor(existing = null) {
                 <div style="display:flex;align-items:flex-end;"><button type="button" class="danger compact" data-remove-item="${idx}">✕</button></div>
               </div>
             </div>
-          `).join('') : '<p class="muted"><small>Nenhum exercício adicionado ainda. Clique em "+ Adicionar Exercício".</small></p>'}
+          `).join('') : '<p class="muted"><small>Nenhum exercício adicionado ainda. Clique em "+ Adicionar Exercícios".</small></p>'}
         </div>
 
         <div class="actions" style="margin-top:24px;">
@@ -936,22 +1131,24 @@ async function openRoutineEditor(existing = null) {
 
     $('#btn-add-ex').onclick = () => {
       syncDraftName();
-      openExerciseSelector(exercises, item => {
-        if (item) {
-          selectedItems.push({
-            exercise_id: item.id,
-            name: item.name,
-            muscle_group: item.muscle_group,
-            sets: 3,
-            reps: 10,
-            rest: 90
+      openExerciseSelector(exercises, pickedList => {
+        if (Array.isArray(pickedList) && pickedList.length) {
+          pickedList.forEach(item => {
+            selectedItems.push({
+              exercise_id: item.id,
+              name: item.name,
+              muscle_group: item.muscle_group,
+              sets: 3,
+              reps: 10,
+              rest: 90
+            });
+            if (item.muscle_group && !selectedMuscles.includes(item.muscle_group)) {
+              selectedMuscles.push(item.muscle_group);
+            }
           });
-          if (item.muscle_group && !selectedMuscles.includes(item.muscle_group)) {
-            selectedMuscles.push(item.muscle_group);
-          }
         }
         renderEditor();
-      });
+      }, { multi: true, title: 'Adicionar Exercícios à Rotina', doneLabel: 'Adicionar selecionados' });
     };
 
     $('#routine-form').onsubmit = async e => {
@@ -985,20 +1182,33 @@ async function openRoutineEditor(existing = null) {
   dialog.showModal();
 }
 
-// Sub-modal seletor de exercícios com Chips Anatômicos e Busca Reativa sem perda de foco (PONTO 8)
-function openExerciseSelector(allExercises, onSelect) {
+// Sub-modal seletor de exercícios com seleção múltipla rápida + preview inline de execução e mapa muscular pequeno
+function openExerciseSelector(allExercises, onSelect, opts = {}) {
+  const multi = opts.multi !== false;
   let activeFilter = 'todos';
   let searchTerm = '';
+  let previewExId = null;
+  const picked = Array.isArray(opts.initialPicked) ? [...opts.initialPicked] : [];
 
   dialogContent.innerHTML = `
-    <h3>Selecionar Exercício</h3>
+    <h3>${esc(opts.title || 'Selecionar Exercício')}</h3>
+    ${opts.extraHeaderHtml || ''}
     <div class="chips" id="picker-chips"></div>
     <input id="picker-search" type="search" placeholder="Filtrar por nome do exercício..." style="margin:10px 0;">
-    <div id="picker-results" style="max-height:300px;overflow-y:auto;border:1px solid var(--line);border-radius:10px;padding:8px;"></div>
-    <div class="actions" style="margin-top:16px;">
-      <button type="button" class="secondary" id="btn-cancel-picker">← Voltar para a Rotina</button>
+    <div id="picker-results" class="picker-results-box"></div>
+    <div class="actions" style="margin-top:16px;justify-content:space-between;align-items:center;">
+      <button type="button" class="secondary" id="btn-cancel-picker">← Voltar</button>
+      ${multi ? `<button type="button" id="btn-done-picker">${esc(opts.doneLabel || 'Concluir')} (${picked.length})</button>` : ''}
     </div>
   `;
+
+  function updateDoneBtn() {
+    const btn = $('#btn-done-picker');
+    if (btn) {
+      btn.textContent = `${opts.doneLabel || 'Concluir'} (${picked.length})`;
+      btn.disabled = picked.length === 0;
+    }
+  }
 
   function updateChips() {
     $('#picker-chips').innerHTML = `
@@ -1016,7 +1226,32 @@ function openExerciseSelector(allExercises, onSelect) {
     });
   }
 
+  function renderInlinePreview(ex) {
+    const mapHtml = window.RitmoAnatomy
+      ? window.RitmoAnatomy.renderMuscleMap(ex.muscle_group, ex.secondary_muscles || '', { compact: true })
+      : '';
+    const animHtml = window.RitmoAnimations
+      ? window.RitmoAnimations.renderExerciseAnimation(ex.animation_key || 'cardio_stretch', ex.name)
+      : '';
+    return `
+      <div class="picker-preview-panel">
+        <div class="picker-preview-grid">
+          <div>
+            <span class="eyebrow" style="font-size:10px;">Mapa Muscular</span>
+            ${mapHtml}
+          </div>
+          <div>
+            <span class="eyebrow" style="font-size:10px;">Execução</span>
+            ${animHtml}
+          </div>
+        </div>
+        ${ex.instructions ? `<p class="muted" style="margin:8px 0 0;font-size:12px;">${esc(ex.instructions)}</p>` : ''}
+      </div>
+    `;
+  }
+
   function updateResults() {
+    if (window.RitmoAnimations) window.RitmoAnimations.stopActiveAnimation();
     const q = normalizeSearch(searchTerm);
     const filtered = allExercises.filter(ex => {
       const matchMuscle = (activeFilter === 'todos') || (ex.muscle_group === activeFilter);
@@ -1025,25 +1260,60 @@ function openExerciseSelector(allExercises, onSelect) {
     });
 
     const box = $('#picker-results');
-    box.innerHTML = filtered.length ? filtered.map(ex => `
-      <div class="session-row row" style="padding:8px;">
-        <div>
-          <strong>${esc(ex.name)}</strong>
-          <span class="badge" style="margin-left:8px;font-size:11px;">${MUSCLE_LABELS[ex.muscle_group] || ex.muscle_group}</span>
+    box.innerHTML = filtered.length ? filtered.map(ex => {
+      const count = picked.filter(p => p.id === ex.id).length;
+      const isOpen = previewExId === ex.id;
+      return `
+        <div class="picker-item ${count ? 'is-picked' : ''}">
+          <div class="row" style="gap:8px;">
+            <div style="min-width:0;flex:1;">
+              <strong>${esc(ex.name)}</strong>
+              <div class="muscle-badges-cell" style="margin-top:4px;">
+                <span class="badge" style="font-size:11px;padding:3px 8px;">${MUSCLE_LABELS[ex.muscle_group] || ex.muscle_group}</span>
+                ${ex.equipment ? `<small class="muted">${esc(ex.equipment)}</small>` : ''}
+              </div>
+            </div>
+            <div class="actions" style="gap:6px;flex-shrink:0;">
+              <button type="button" class="secondary compact" data-preview-id="${ex.id}" title="Ver mapa muscular e execução">${isOpen ? 'Ocultar' : 'Execução'}</button>
+              <button type="button" class="compact ${count ? 'secondary' : ''}" data-pick-id="${ex.id}">
+                ${multi ? (count ? `✓ (${count}) +` : '+ Add') : 'Escolher'}
+              </button>
+            </div>
+          </div>
+          ${isOpen ? renderInlinePreview(ex) : ''}
         </div>
-        <button type="button" class="compact" data-pick-id="${ex.id}">Escolher</button>
-      </div>
-    `).join('') : '<p class="empty">Nenhum exercício encontrado com esses filtros.</p>';
+      `;
+    }).join('') : '<p class="empty">Nenhum exercício encontrado com esses filtros.</p>';
+
+    if (previewExId && window.RitmoAnimations) {
+      window.RitmoAnimations.bindAnimationControls(box);
+    }
+
+    box.querySelectorAll('[data-preview-id]').forEach(b => {
+      b.onclick = () => {
+        const id = +b.dataset.previewId;
+        previewExId = previewExId === id ? null : id;
+        updateResults();
+      };
+    });
 
     box.querySelectorAll('[data-pick-id]').forEach(b => {
       b.onclick = () => {
         const item = allExercises.find(x => x.id === +b.dataset.pickId);
-        onSelect(item);
+        if (!item) return;
+        if (!multi) {
+          onSelect(item);
+          return;
+        }
+        picked.push(item);
+        updateDoneBtn();
+        updateResults();
       };
     });
   }
 
   updateChips();
+  updateDoneBtn();
   updateResults();
 
   const searchInp = $('#picker-search');
@@ -1053,6 +1323,8 @@ function openExerciseSelector(allExercises, onSelect) {
   };
 
   $('#btn-cancel-picker').onclick = () => onSelect(null);
+  const doneBtn = $('#btn-done-picker');
+  if (doneBtn) doneBtn.onclick = () => onSelect(picked);
 }
 
 // ---------------------------------------------------------------------------
@@ -1064,8 +1336,18 @@ async function workoutView() {
 
   if (!active) {
     const routines = await api('routines');
-    main.innerHTML = heading('Execução de Treino', 'Escolha uma rotina abaixo para iniciar sua sessão.') + `
+    main.innerHTML = heading('Execução de Treino', 'Comece um treino livre agora ou escolha uma rotina.') + `
+      <section class="hero" style="margin-top:0;">
+        <div>
+          <span class="eyebrow">⚡ Sem rotina definida</span>
+          <h2>Iniciar Treino Livre</h2>
+          <p>Comece imediatamente e vá adicionando exercícios e séries durante o treino.</p>
+        </div>
+        <button type="button" id="btn-start-free-workout">Iniciar Treino Livre →</button>
+      </section>
+
       ${routines.length ? `
+        <h2 style="margin:24px 0 12px;">Ou escolha uma rotina</h2>
         <div class="grid">
           ${routines.map(r => `
             <div class="card">
@@ -1081,12 +1363,25 @@ async function workoutView() {
           `).join('')}
         </div>
       ` : `
-        <section class="card" style="text-align:center;padding:40px 20px;">
-          <p>Você ainda não possui rotinas cadastradas.</p>
-          <a class="button" href="#rotinas">Criar Primeira Rotina →</a>
+        <section class="card" style="text-align:center;padding:28px 20px;">
+          <p class="muted">Você ainda não possui rotinas salvas. Pode usar o Treino Livre acima ou criar uma ficha.</p>
+          <a class="button secondary" href="#rotinas">Ir para Rotinas →</a>
         </section>
       `}
     `;
+
+    $('#btn-start-free-workout').onclick = async () => {
+      const btn = $('#btn-start-free-workout');
+      btn.disabled = true;
+      try {
+        activeWorkout = await api('workouts', 'POST', { name: 'Treino Livre' });
+        workoutView();
+      } catch (err) {
+        notify(err.message, 'danger');
+        btn.disabled = false;
+      }
+    };
+
     document.querySelectorAll('[data-start-workout]').forEach(b => {
       b.onclick = async () => {
         try {
@@ -1106,22 +1401,32 @@ async function workoutView() {
   main.innerHTML = heading('Treino Ativo: ' + w.routine_name, 'Foque na série em destaque. Marque cada série concluída.') + `
     <div id="save-error-banner" class="save-error-banner" role="alert" hidden></div>
 
+    <div class="workout-progress-wrap">
+      <div class="row" style="margin-bottom:6px;">
+        <span class="muted" id="workout-progress-label" style="font-size:13px;font-weight:700;">0 / 0 séries concluídas</span>
+        <span class="muted" id="workout-progress-pct" style="font-size:13px;color:var(--lime);font-weight:800;">0%</span>
+      </div>
+      <div class="workout-progress-track"><div id="workout-progress-bar" class="workout-progress-bar" style="width:0%"></div></div>
+    </div>
+
     <div class="row" style="margin-bottom:16px;">
       <span class="muted" id="save-state" role="status">Iniciado às ${new Date(w.started_at).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}</span>
       <div class="actions">
-        <button class="danger compact" id="btn-discard-workout">Descartar Treino</button>
+        <button type="button" class="secondary compact" id="btn-workout-add-ex">+ Exercício</button>
+        <button class="danger compact" id="btn-discard-workout">Descartar</button>
         <button id="finish" style="font-size:15px;padding:12px 22px;">Finalizar Treino ✓</button>
       </div>
     </div>
 
     <div id="workout-items-container">
-      ${w.items.map((it, itemIdx) => `
+      ${w.items.length ? w.items.map((it, itemIdx) => `
         <div class="card" data-workout-item="${it.id}">
           <div class="row">
             <h3>${it.position + 1}. ${esc(it.name)}</h3>
             <div class="actions">
               <button type="button" class="secondary compact" data-workout-guide="${itemIdx}">Execução</button>
-              <button class="secondary compact" data-rest-timer="${it.rest}">Descanso (${it.rest}s)</button>
+              <button type="button" class="secondary compact" data-rest-timer="${it.rest}">Descanso (${it.rest}s)</button>
+              <button type="button" class="danger compact" data-remove-workout-item="${it.id}" title="Remover exercício do treino">✕</button>
             </div>
           </div>
           
@@ -1138,18 +1443,42 @@ async function workoutView() {
                 <strong>#${s.position + 1}</strong>
                 <span class="set-status-pill" data-set-pill>${s.done ? '✓ Feita' : 'Pendente'}</span>
               </div>
-              <input type="number" inputmode="numeric" min="0" max="1000" value="${s.reps}" data-set-field="reps" data-item="${itemIdx}" data-set="${setIdx}" aria-label="Repetições da série ${s.position + 1}">
-              <input type="number" inputmode="decimal" step="0.5" min="0" max="9999" value="${s.load}" data-set-field="load" data-item="${itemIdx}" data-set="${setIdx}" aria-label="Carga da série ${s.position + 1}">
+              <div class="stepper-box">
+                <button type="button" class="stepper-btn" data-step-field="reps" data-step-delta="-1" data-item="${itemIdx}" data-set="${setIdx}" aria-label="Diminuir repetições">−</button>
+                <input type="number" inputmode="numeric" min="0" max="1000" value="${s.reps}" data-set-field="reps" data-item="${itemIdx}" data-set="${setIdx}" aria-label="Repetições da série ${s.position + 1}">
+                <button type="button" class="stepper-btn" data-step-field="reps" data-step-delta="1" data-item="${itemIdx}" data-set="${setIdx}" aria-label="Aumentar repetições">+</button>
+              </div>
+              <div class="stepper-box">
+                <button type="button" class="stepper-btn" data-step-field="load" data-step-delta="-2.5" data-item="${itemIdx}" data-set="${setIdx}" aria-label="Diminuir carga em 2,5 kg">−</button>
+                <input type="number" inputmode="decimal" step="0.5" min="0" max="9999" value="${s.load}" data-set-field="load" data-item="${itemIdx}" data-set="${setIdx}" aria-label="Carga da série ${s.position + 1}">
+                <button type="button" class="stepper-btn" data-step-field="load" data-step-delta="2.5" data-item="${itemIdx}" data-set="${setIdx}" aria-label="Aumentar carga em 2,5 kg">+</button>
+              </div>
               <label class="set-check-wrap" aria-label="Marcar série ${s.position + 1} como concluída">
                 <input type="checkbox" ${s.done ? 'checked' : ''} data-set-field="done" data-item="${itemIdx}" data-set="${setIdx}">
               </label>
             </div>
           `).join('')}
 
-          <input placeholder="Observações deste exercício (opcional)..." value="${esc(it.notes || '')}" data-item-notes="${itemIdx}" style="margin-top:12px;font-size:13px;">
+          <div class="actions" style="margin-top:10px;">
+            <button type="button" class="secondary compact" data-add-set="${it.id}">+ Adicionar série</button>
+          </div>
+
+          <input placeholder="Observações deste exercício (opcional)..." value="${esc(it.notes || '')}" data-item-notes="${itemIdx}" style="margin-top:10px;font-size:13px;">
         </div>
-      `).join('')}
+      `).join('') : `
+        <section class="card" style="text-align:center;padding:32px 18px;">
+          <h3>Seu Treino Livre começou!</h3>
+          <p class="muted">Adicione os exercícios que vai fazer agora (você pode ver o mapa muscular e a execução antes de escolher).</p>
+          <button type="button" id="btn-workout-add-ex-empty" style="margin-top:8px;">+ Adicionar Exercícios</button>
+        </section>
+      `}
     </div>
+
+    ${w.items.length ? `
+      <div style="margin:14px 0;">
+        <button type="button" class="secondary" id="btn-workout-add-ex-bottom" style="width:100%;">+ Adicionar mais exercícios ao treino</button>
+      </div>
+    ` : ''}
 
     <section class="card" style="margin-top:20px;">
       <label for="workout-general-notes">Anotações Gerais da Sessão:</label>
@@ -1157,12 +1486,75 @@ async function workoutView() {
     </section>
   `;
 
+  function openAddWorkoutExercises() {
+    openExerciseSelector(catalog, async pickedList => {
+      if (pickedList && pickedList.length) {
+        try {
+          if (w.items.length) await saveNow(false).catch(() => {});
+          for (const ex of pickedList) {
+            activeWorkout = await api(`workouts/${w.id}/items`, 'POST', {
+              exercise_id: ex.id,
+              sets: 3,
+              reps: 10,
+              rest: 90
+            });
+          }
+          dialog.close();
+          workoutView();
+          notify(`${pickedList.length} exercício(s) adicionado(s) ao treino!`, 'success');
+          return;
+        } catch (err) {
+          notify(err.message, 'danger');
+        }
+      }
+      dialog.close();
+    }, { multi: true, title: 'Adicionar Exercícios ao Treino', doneLabel: 'Adicionar ao treino' });
+    dialog.showModal();
+  }
+
+  ['#btn-workout-add-ex', '#btn-workout-add-ex-empty', '#btn-workout-add-ex-bottom'].forEach(sel => {
+    const el = $(sel);
+    if (el) el.onclick = openAddWorkoutExercises;
+  });
+
+  document.querySelectorAll('[data-add-set]').forEach(b => {
+    b.onclick = async () => {
+      b.disabled = true;
+      try {
+        await saveNow(false).catch(() => {});
+        activeWorkout = await api(`workouts/${w.id}/items/${b.dataset.addSet}/sets`, 'POST', {});
+        workoutView();
+      } catch (err) {
+        notify(err.message, 'danger');
+        b.disabled = false;
+      }
+    };
+  });
+
+  document.querySelectorAll('[data-remove-workout-item]').forEach(b => {
+    b.onclick = async () => {
+      if (!await confirmAction('Remover este exercício do treino ativo?')) return;
+      try {
+        await saveNow(false).catch(() => {});
+        activeWorkout = await api(`workouts/${w.id}/items/${b.dataset.removeWorkoutItem}`, 'DELETE');
+        workoutView();
+        notify('Exercício removido do treino.');
+      } catch (err) {
+        notify(err.message, 'danger');
+      }
+    };
+  });
+
   function updateSetVisualStates() {
     let foundNext = false;
+    let totalSets = 0;
+    let doneSets = 0;
     document.querySelectorAll('[data-set-row]').forEach(row => {
       const itIdx = +row.dataset.item;
       const stIdx = +row.dataset.set;
       const done = Boolean(w.items[itIdx]?.sets[stIdx]?.done);
+      totalSets++;
+      if (done) doneSets++;
       const isNext = !done && !foundNext;
       if (isNext) foundNext = true;
       row.classList.toggle('is-done', done);
@@ -1172,8 +1564,30 @@ async function workoutView() {
         pill.textContent = done ? '✓ Feita' : isNext ? 'Próxima' : 'Pendente';
       }
     });
+    const pct = totalSets ? Math.round((doneSets / totalSets) * 100) : 0;
+    const bar = $('#workout-progress-bar');
+    const lbl = $('#workout-progress-label');
+    const pctEl = $('#workout-progress-pct');
+    if (bar) bar.style.width = `${pct}%`;
+    if (lbl) lbl.textContent = `${doneSets} de ${totalSets} séries concluídas`;
+    if (pctEl) pctEl.textContent = `${pct}%`;
   }
   updateSetVisualStates();
+
+  document.querySelectorAll('[data-step-field]').forEach(btn => {
+    btn.onclick = () => {
+      const itIdx = +btn.dataset.item;
+      const stIdx = +btn.dataset.set;
+      const field = btn.dataset.stepField;
+      const delta = parseFloat(btn.dataset.stepDelta);
+      const inp = document.querySelector(`input[data-set-field="${field}"][data-item="${itIdx}"][data-set="${stIdx}"]`);
+      if (!inp) return;
+      const cur = parseFloat(inp.value) || 0;
+      const next = Math.max(0, Number((cur + delta).toFixed(1)));
+      inp.value = next;
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+    };
+  });
 
   document.querySelectorAll('[data-workout-guide]').forEach(b => {
     b.onclick = () => {
@@ -1499,6 +1913,25 @@ async function biometricsView() {
         <text x="${padL}" y="${H - 8}">${pts[0].date}</text>
         ${pts.length > 1 ? `<text x="${W - padR}" y="${H - 8}" text-anchor="end">${pts[pts.length - 1].date}</text>` : ''}
       </svg>
+
+      <details style="margin-top:16px;">
+        <summary style="cursor:pointer;font-weight:700;font-size:13px;color:var(--ink);">Histórico detalhado de séries (${rows.length})</summary>
+        <div style="overflow-x:auto;margin-top:10px;">
+          <table class="exercise-table">
+            <thead><tr><th>Data</th><th>Repetições</th><th>Carga</th><th>Volume</th></tr></thead>
+            <tbody>
+              ${[...rows].reverse().slice(0, 60).map(r => `
+                <tr>
+                  <td>${fmtDate(r.date.slice(0, 10))}</td>
+                  <td>${r.reps}</td>
+                  <td>${r.load} kg</td>
+                  <td>${Math.round(r.reps * r.load)} kg</td>
+                </tr>
+              `).join('')}
+            </tbody>
+          </table>
+        </div>
+      </details>
     `;
   }
 
@@ -1751,7 +2184,7 @@ async function exercisesView() {
     const box = $('#catalog-table-box');
     box.innerHTML = filtered.length ? `
       <table class="exercise-table">
-        <thead><tr><th>Exercício</th><th>Músculos</th><th>Equipamento</th><th>Ações</th></tr></thead>
+        <thead><tr><th>Exercício</th><th>Músculos</th><th class="hide-mobile">Equipamento</th><th>Ações</th></tr></thead>
         <tbody>
           ${filtered.map(ex => {
             const isSecondaryMatch = activeMuscle !== 'todos' && ex.muscle_group !== activeMuscle;
@@ -1759,18 +2192,22 @@ async function exercisesView() {
             <tr>
               <td>
                 <strong>${esc(ex.name)}</strong>
-                ${ex.custom ? '<span class="badge" style="font-size:10px;">Seu</span>' : ''}
+                ${ex.custom ? '<span class="badge" style="font-size:10px;margin-left:4px;">Seu</span>' : ''}
+                ${ex.equipment ? `<div class="show-mobile muted"><small>${esc(ex.equipment)}</small></div>` : ''}
               </td>
               <td>
-                <span class="badge">${MUSCLE_LABELS[ex.muscle_group] || ex.muscle_group}</span>
-                ${isSecondaryMatch ? `<span class="muscle-tag secondary" style="margin-left:4px;">Secundário</span>` : ''}
+                <div class="muscle-badges-cell">
+                  <span class="badge">${MUSCLE_LABELS[ex.muscle_group] || ex.muscle_group}</span>
+                  ${isSecondaryMatch ? `<span class="muscle-tag secondary">Secundário</span>` : ''}
+                </div>
               </td>
-              <td class="muted"><small>${esc(ex.equipment || '—')}</small></td>
+              <td class="hide-mobile muted"><small>${esc(ex.equipment || '—')}</small></td>
               <td>
                 <div class="actions">
-                  <button class="secondary compact" data-guide-ex="${ex.id}">Execução</button>
-                  <button class="secondary compact" data-edit-ex="${ex.id}">Editar</button>
-                  ${ex.custom ? `<button class="danger compact" data-del-ex="${ex.id}">✕</button>` : ''}
+                  <button type="button" class="secondary compact" data-guide-ex="${ex.id}">Execução</button>
+                  <button type="button" class="secondary compact" data-add-to-routine="${ex.id}" title="Adicionar a uma rotina">+ Rotina</button>
+                  <button type="button" class="secondary compact" data-edit-ex="${ex.id}">Editar</button>
+                  ${ex.custom ? `<button type="button" class="danger compact" data-del-ex="${ex.id}">✕</button>` : ''}
                 </div>
               </td>
             </tr>
@@ -1784,6 +2221,58 @@ async function exercisesView() {
       b.onclick = () => {
         const ex = exercises.find(x => x.id === +b.dataset.guideEx);
         if (ex) openExerciseGuide(ex);
+      };
+    });
+
+    box.querySelectorAll('[data-add-to-routine]').forEach(b => {
+      b.onclick = async () => {
+        const ex = exercises.find(x => x.id === +b.dataset.addToRoutine);
+        if (!ex) return;
+        const routines = await api('routines');
+        dialogContent.innerHTML = `
+          <span class="eyebrow">Adicionar rapidamente</span>
+          <h2>${esc(ex.name)}</h2>
+          ${routines.length ? `
+            <p class="muted" style="margin-bottom:10px;">Escolha uma rotina para incluir este exercício (3×10 · 90s):</p>
+            <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:16px;">
+              ${routines.map(r => `
+                <button type="button" class="secondary" style="justify-content:space-between;width:100%;" data-quick-push-rot="${r.id}">
+                  <span>${esc(r.name)}</span>
+                  <small class="muted">${r.items.length} exerc. · + Adicionar</small>
+                </button>
+              `).join('')}
+            </div>
+          ` : `<p class="muted">Você ainda não tem rotinas salvas.</p>`}
+          <div class="actions">
+            <button type="button" id="btn-quick-new-rot-from-ex">⚡ Criar nova rotina com este exercício</button>
+          </div>
+        `;
+        dialogContent.querySelectorAll('[data-quick-push-rot]').forEach(rb => {
+          rb.onclick = async () => {
+            const r = routines.find(x => x.id === +rb.dataset.quickPushRot);
+            if (!r) return;
+            rb.disabled = true;
+            const groups = new Set((r.target_muscle_groups || '').split(',').filter(Boolean));
+            if (ex.muscle_group) groups.add(ex.muscle_group);
+            try {
+              await api(`routines/${r.id}`, 'PUT', {
+                name: r.name,
+                target_muscle_groups: [...groups].join(','),
+                items: [
+                  ...r.items.map(it => ({ exercise_id: it.exercise_id, sets: it.sets, reps: it.reps, rest: it.rest })),
+                  { exercise_id: ex.id, sets: 3, reps: 10, rest: 90 }
+                ]
+              });
+              dialog.close();
+              notify(`"${ex.name}" adicionado em "${r.name}"!`, 'success');
+            } catch (err) {
+              notify(err.message, 'danger');
+              rb.disabled = false;
+            }
+          };
+        });
+        $('#btn-quick-new-rot-from-ex').onclick = () => openQuickRoutineCreator(exercises, ex);
+        dialog.showModal();
       };
     });
 
@@ -1911,8 +2400,8 @@ function openExerciseEditor(existing = null) {
       if (res.animation_key && animLabels[res.animation_key]) $('#ex-anim').value = res.animation_key;
       if (res.equipment) $('#ex-equip').value = res.equipment;
       if (res.instructions) $('#ex-instr').value = res.instructions;
-      hint.textContent = res.source === 'groq'
-        ? 'Preenchido pela IA Groq! Revise e salve.'
+      hint.textContent = (res.source === 'ai' || res.source === 'groq')
+        ? 'Preenchido pela IA! Revise e salve.'
         : 'Preenchido pelo classificador local (offline). Revise e salve.';
       notify('Campos preenchidos automaticamente!', 'success');
     } catch (err) {
@@ -2076,7 +2565,8 @@ function router() {
   } else if (hash === '#exercicios') {
     exercisesView();
   } else if (hash === '#historico') {
-    historyView();
+    location.hash = '#biometria';
+    return;
   } else {
     dashboardView();
   }
@@ -2122,7 +2612,149 @@ function openExerciseGuide(ex) {
 }
 
 // ---------------------------------------------------------------------------
-// CHAT POP-UP FLUTUANTE: Assistente IA Generativa (Groq Free Tier) com Histórico
+// POP-UP FLUTUANTE: Rascunhos Persistentes (armazenados até exclusão manual)
+// ---------------------------------------------------------------------------
+function initDraftsWidget() {
+  const fab = $('#drafts-fab');
+  const popup = $('#drafts-popup');
+  const closeBtn = $('#drafts-close');
+  const listEl = $('#drafts-list');
+  const metaEl = $('#drafts-meta');
+  const form = $('#drafts-form');
+  const titleInp = $('#drafts-title');
+  const tagSel = $('#drafts-tag');
+  const contentInp = $('#drafts-content');
+  const saveBtn = $('#drafts-save');
+  const cancelEditBtn = $('#drafts-cancel-edit');
+  if (!fab || !popup || !listEl || !form) return;
+
+  let drafts = [];
+  let editingId = null;
+
+  const TAG_LABELS = { treino: 'Treino', carga: 'Carga', geral: 'Geral' };
+
+  function resetForm() {
+    editingId = null;
+    titleInp.value = '';
+    contentInp.value = '';
+    tagSel.value = 'treino';
+    saveBtn.textContent = 'Salvar rascunho';
+    cancelEditBtn.hidden = true;
+  }
+
+  function renderDrafts() {
+    if (metaEl) {
+      metaEl.textContent = drafts.length
+        ? `${drafts.length} salvo${drafts.length === 1 ? '' : 's'} · ficam até você excluir`
+        : 'Salvos até você excluir';
+    }
+    if (!drafts.length) {
+      listEl.innerHTML = `<p class="empty" style="margin:8px 0;">Nenhum rascunho salvo ainda. Anote ideias de treino, cargas ou lembretes abaixo.</p>`;
+      return;
+    }
+    listEl.innerHTML = drafts.map(d => {
+      const dt = d.updated_at ? new Date(d.updated_at).toLocaleString('pt-BR', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : '';
+      return `
+        <article class="draft-item">
+          <div class="row" style="gap:8px;align-items:flex-start;">
+            <div style="min-width:0;">
+              ${d.title ? `<strong style="display:block;font-size:14px;">${esc(d.title)}</strong>` : ''}
+              <span class="badge" style="font-size:10px;padding:2px 7px;margin-top:2px;">${esc(TAG_LABELS[d.tag] || d.tag || 'Geral')}</span>
+              ${dt ? `<small class="muted" style="margin-left:6px;">${esc(dt)}</small>` : ''}
+            </div>
+            <div class="actions" style="gap:6px;flex-shrink:0;">
+              <button type="button" class="secondary compact" data-draft-edit="${d.id}" style="min-height:32px;padding:4px 8px;">Editar</button>
+              <button type="button" class="danger compact" data-draft-del="${d.id}" style="min-height:32px;padding:4px 8px;">Excluir</button>
+            </div>
+          </div>
+          ${d.content ? `<p class="draft-body">${esc(d.content)}</p>` : ''}
+        </article>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('[data-draft-edit]').forEach(btn => {
+      btn.onclick = () => {
+        const dr = drafts.find(x => x.id === +btn.dataset.draftEdit);
+        if (!dr) return;
+        editingId = dr.id;
+        titleInp.value = dr.title || '';
+        tagSel.value = dr.tag || 'treino';
+        contentInp.value = dr.content || '';
+        saveBtn.textContent = 'Atualizar rascunho';
+        cancelEditBtn.hidden = false;
+        contentInp.focus();
+      };
+    });
+
+    listEl.querySelectorAll('[data-draft-del]').forEach(btn => {
+      btn.onclick = async () => {
+        if (!await confirmAction('Excluir este rascunho permanentemente?')) return;
+        try {
+          await api(`drafts/${btn.dataset.draftDel}`, 'DELETE');
+          if (editingId === +btn.dataset.draftDel) resetForm();
+          await loadDrafts();
+          notify('Rascunho excluído.');
+        } catch (err) {
+          notify(err.message, 'danger');
+        }
+      };
+    });
+  }
+
+  async function loadDrafts() {
+    try {
+      drafts = await api('drafts');
+    } catch {
+      drafts = [];
+    }
+    renderDrafts();
+  }
+
+  function toggleDrafts(forceState) {
+    const willOpen = typeof forceState === 'boolean' ? forceState : popup.hidden;
+    popup.hidden = !willOpen;
+    fab.setAttribute('aria-expanded', String(willOpen));
+    if (willOpen) {
+      const aiPopup = $('#ai-chat-popup');
+      if (aiPopup && !aiPopup.hidden) aiPopup.hidden = true;
+      loadDrafts();
+      setTimeout(() => contentInp.focus(), 50);
+    }
+  }
+
+  fab.onclick = () => toggleDrafts();
+  closeBtn.onclick = () => toggleDrafts(false);
+  cancelEditBtn.onclick = () => resetForm();
+
+  form.onsubmit = async e => {
+    e.preventDefault();
+    const payload = {
+      title: titleInp.value.trim(),
+      tag: tagSel.value,
+      content: contentInp.value.trim()
+    };
+    if (!payload.title && !payload.content) return;
+    saveBtn.disabled = true;
+    try {
+      if (editingId) {
+        await api(`drafts/${editingId}`, 'PUT', payload);
+        notify('Rascunho atualizado!', 'success');
+      } else {
+        await api('drafts', 'POST', payload);
+        notify('Rascunho salvo!', 'success');
+      }
+      resetForm();
+      await loadDrafts();
+    } catch (err) {
+      notify(err.message, 'danger');
+    } finally {
+      saveBtn.disabled = false;
+    }
+  };
+}
+
+// ---------------------------------------------------------------------------
+// CHAT POP-UP FLUTUANTE: Assistente IA (API OpenAI-compatível configurável)
 // ---------------------------------------------------------------------------
 const AI_CHAT_STORAGE_KEY = 'ritmo.ai.chat.v1';
 
@@ -2131,6 +2763,7 @@ function initAIChatWidget() {
   const popup = $('#ai-chat-popup');
   const closeBtn = $('#ai-chat-close');
   const clearBtn = $('#ai-chat-clear');
+  const keyBtn = $('#ai-chat-key');
   const metaEl = $('#ai-chat-meta');
   const msgBox = $('#ai-chat-messages');
   const form = $('#ai-chat-form');
@@ -2138,7 +2771,52 @@ function initAIChatWidget() {
   const sendBtn = $('#ai-chat-send');
   if (!fab || !popup || !msgBox || !form) return;
 
-  let aiStatus = { configured: false, provider: 'groq', model: 'openai/gpt-oss-120b' };
+  if (keyBtn && window.RitmoLocalAPI && window.RitmoLocalAPI.enabled) {
+    keyBtn.hidden = false;
+    keyBtn.onclick = () => {
+      const cur = window.RitmoLocalAPI.getAIConfig();
+      dialogContent.innerHTML = `
+        <span class="eyebrow">Configuração Local</span>
+        <h2>Configurar API de IA</h2>
+        <p class="muted"><small>Compatível com qualquer provedor padrão OpenAI (<code>/v1/chat/completions</code>). Os dados ficam salvos apenas neste aparelho.</small></p>
+        <form id="ai-config-form">
+          <label for="ai-cfg-url">URL da API (endpoint de chat):</label>
+          <input id="ai-cfg-url" type="url" value="${esc(cur.apiUrl)}" placeholder="https://.../v1/chat/completions" required>
+
+          <label for="ai-cfg-model">Modelo:</label>
+          <input id="ai-cfg-model" type="text" value="${esc(cur.model)}" placeholder="ex.: openai/gpt-oss-120b, gpt-4o-mini..." required>
+
+          <label for="ai-cfg-key">Chave da API (API Key):</label>
+          <input id="ai-cfg-key" type="password" value="${esc(cur.apiKey)}" placeholder="Cole sua chave da API..." autocomplete="off">
+
+          <div class="actions" style="margin-top:16px;">
+            <button type="submit">Salvar configuração</button>
+            <button type="button" class="danger compact" id="btn-remove-ai-key">Remover chave</button>
+          </div>
+        </form>
+      `;
+      $('#ai-config-form').onsubmit = e => {
+        e.preventDefault();
+        const saved = window.RitmoLocalAPI.setAIConfig({
+          apiUrl: $('#ai-cfg-url').value,
+          model: $('#ai-cfg-model').value,
+          apiKey: $('#ai-cfg-key').value
+        });
+        dialog.close();
+        refreshStatus();
+        notify(saved.apiKey ? 'Configuração da IA salva no aparelho!' : 'Chave removida.', 'success');
+      };
+      $('#btn-remove-ai-key').onclick = () => {
+        window.RitmoLocalAPI.setAIConfig({ apiKey: '' });
+        dialog.close();
+        refreshStatus();
+        notify('Chave da IA removida.');
+      };
+      dialog.showModal();
+    };
+  }
+
+  let aiStatus = { configured: false, model: '' };
   let messages = [];
   let busy = false;
 
@@ -2161,11 +2839,13 @@ function initAIChatWidget() {
 
   function renderPlanHtml(plan, msgIdx, state) {
     if (!plan) return '';
+    const hasStart = Boolean(plan.start_workout && (plan.start_workout.routine_id || plan.start_workout.routine_name));
     const total =
       (plan.create_exercises?.length || 0) +
       (plan.update_exercises?.length || 0) +
       (plan.create_routines?.length || 0) +
-      (plan.update_routines?.length || 0);
+      (plan.update_routines?.length || 0) +
+      (hasStart ? 1 : 0);
     if (!total) return '';
 
     return `
@@ -2225,13 +2905,22 @@ function initAIChatWidget() {
           </div>
         ` : ''}
 
+        ${hasStart ? `
+          <div class="ai-plan-section">
+            <h4>▶ Iniciar Treino</h4>
+            <div class="ai-plan-item">
+              <strong>${esc(plan.start_workout.routine_name || ('Rotina #' + plan.start_workout.routine_id))}</strong>
+            </div>
+          </div>
+        ` : ''}
+
         <div class="actions" style="margin-top:10px;">
           ${state === 'applied'
             ? `<span class="delta-badge delta-pos">✓ Aplicado no Ritmo</span>`
             : state === 'discarded'
               ? `<span class="muted"><small>Proposta descartada</small></span>`
               : `
-                <button type="button" class="compact" data-chat-apply="${msgIdx}">Aplicar no Ritmo ✓</button>
+                <button type="button" class="compact" data-chat-apply="${msgIdx}">${hasStart ? 'Aplicar e Iniciar ▶' : 'Aplicar no Ritmo ✓'}</button>
                 <button type="button" class="secondary compact" data-chat-discard="${msgIdx}">Descartar</button>
               `
           }
@@ -2245,10 +2934,10 @@ function initAIChatWidget() {
       msgBox.innerHTML = `
         <div class="ai-msg assistant">
           <strong>Olá! Sou o assistente do Ritmo.</strong>
-          <p style="margin:6px 0 8px;">Posso criar ou editar seus exercícios e rotinas de treino. Experimente:</p>
+          <p style="margin:6px 0 8px;">Posso criar, editar ou iniciar seus treinos e exercícios. Experimente:</p>
           <div class="chips" style="margin:0;">
             <div class="chip" data-chat-preset="Crie uma rotina de Peito e Tríceps com 4 exercícios, 3 séries de 10 repetições e 90s de descanso.">Criar rotina Peito/Tríceps</div>
-            <div class="chip" data-chat-preset="Crie o exercício Elevação pélvica na máquina para glúteos com dicas de postura.">Criar exercício novo</div>
+            <div class="chip" data-chat-preset="Crie um treino rápido de Pernas com 4 exercícios e já inicie esse treino para mim.">Criar e iniciar treino</div>
             <div class="chip" data-chat-preset="Crie uma divisão completa A/B (Superior e Inferior) usando os exercícios do catálogo.">Divisão A/B completa</div>
           </div>
         </div>
@@ -2268,7 +2957,7 @@ function initAIChatWidget() {
         ${m.plan ? renderPlanHtml(m.plan, idx, m.planState || 'pending') : ''}
         <span class="ai-msg-time">${esc(m.time || '')}</span>
       </div>
-    `).join('') + (busy ? `<div class="ai-msg assistant"><span class="muted">Consultando IA Groq…</span></div>` : '');
+    `).join('') + (busy ? `<div class="ai-msg assistant"><span class="muted">Consultando assistente de IA…</span></div>` : '');
 
     msgBox.scrollTop = msgBox.scrollHeight;
 
@@ -2289,8 +2978,16 @@ function initAIChatWidget() {
           msg.planState = 'applied';
           saveHistory();
           renderMessages();
-          router();
-          notify(`IA aplicou ${count} alteração(ões) com sucesso!`, 'success');
+          if (res.started_workout) {
+            activeWorkout = res.started_workout;
+            toggleChat(false);
+            location.hash = '#treino';
+            notify(`Treino "${res.started_workout.routine_name}" iniciado!`, 'success');
+          } else {
+            router();
+            if (res.start_warning) notify(res.start_warning, 'danger');
+            else notify(`IA aplicou ${count} alteração(ões) com sucesso!`, 'success');
+          }
         } catch (err) {
           notify(err.message, 'danger');
           btn.disabled = false;
@@ -2317,8 +3014,8 @@ function initAIChatWidget() {
     } catch {}
     if (metaEl) {
       metaEl.textContent = aiStatus.configured
-        ? `${aiStatus.model} · Conectado`
-        : 'Chave Groq não configurada';
+        ? `${aiStatus.model || 'API IA'} · Conectado`
+        : 'API de IA não configurada';
     }
     if (sendBtn) sendBtn.disabled = !aiStatus.configured || busy;
   }
@@ -2328,6 +3025,8 @@ function initAIChatWidget() {
     popup.hidden = !willOpen;
     fab.setAttribute('aria-expanded', String(willOpen));
     if (willOpen) {
+      const drPopup = $('#drafts-popup');
+      if (drPopup && !drPopup.hidden) drPopup.hidden = true;
       refreshStatus();
       renderMessages();
       setTimeout(() => input.focus(), 50);
@@ -2396,6 +3095,7 @@ async function boot() {
     if (window.RitmoAnimations) window.RitmoAnimations.stopActiveAnimation();
   });
   initTimer();
+  initDraftsWidget();
   initAIChatWidget();
 
   try {

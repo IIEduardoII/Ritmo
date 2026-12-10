@@ -13,6 +13,8 @@
   <script src="/install.js" defer></script>
   <title>Ritmo · Sistema Soberano de Treinos</title>
   <link rel="stylesheet" href="style.css">
+  <script src="catalog-br.js" defer></script>
+  <script src="local-api.js" defer></script>
   <script src="anatomy-data.js" defer></script>
   <script src="exercise-gifs.js" defer></script>
   <script src="anatomy.js" defer></script>
@@ -45,16 +47,12 @@
     Treinar
   </a>
   <a href="#biometria">
-    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><rect x="8" y="2" width="8" height="4" rx="1" ry="1"/></svg>
+    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 3v18h18M6 16l5-5 4 2 6-8"/></svg>
     Evolução
   </a>
   <a href="#exercicios">
     <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z"/></svg>
     Exercícios
-  </a>
-  <a href="#historico">
-    <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 3v18h18M6 16l5-5 4 2 6-8"/></svg>
-    Histórico
   </a>
 </nav>
 <dialog id="dialog">
@@ -75,6 +73,36 @@
   <button id="timer-toggle">Pausar</button>
   <button id="timer-skip">Pular</button>
 </div>
+<button id="drafts-fab" class="drafts-fab" type="button" aria-label="Abrir Rascunhos" title="Rascunhos e anotações">
+  <span aria-hidden="true">✎</span>
+</button>
+<aside id="drafts-popup" class="floating-popup drafts-popup" aria-label="Rascunhos salvos" hidden>
+  <div class="ai-chat-header">
+    <div>
+      <strong>✎ Rascunhos</strong>
+      <small id="drafts-meta" class="muted">Salvos até você excluir</small>
+    </div>
+    <div class="actions">
+      <button type="button" id="drafts-close" class="secondary compact" aria-label="Fechar rascunhos">✕</button>
+    </div>
+  </div>
+  <div id="drafts-list" class="drafts-list"></div>
+  <form id="drafts-form" class="drafts-form">
+    <div class="drafts-form-row">
+      <input type="text" id="drafts-title" placeholder="Título (opcional)" maxlength="120">
+      <select id="drafts-tag" aria-label="Categoria do rascunho">
+        <option value="treino">Treino</option>
+        <option value="carga">Carga</option>
+        <option value="geral">Geral</option>
+      </select>
+    </div>
+    <textarea id="drafts-content" rows="2" placeholder="Escreva um rascunho sobre o treino ou nota rápida..." required></textarea>
+    <div class="actions">
+      <button type="submit" id="drafts-save">Salvar rascunho</button>
+      <button type="button" id="drafts-cancel-edit" class="secondary compact" hidden>Cancelar edição</button>
+    </div>
+  </form>
+</aside>
 <button id="ai-fab" class="ai-fab" type="button" aria-label="Abrir Chat do Assistente IA" title="Assistente IA Ritmo">
   <span aria-hidden="true">✦</span>
 </button>
@@ -82,21 +110,22 @@
   <div class="ai-chat-header">
     <div>
       <strong>✦ Ritmo IA</strong>
-      <small id="ai-chat-meta" class="muted">Groq Free Tier</small>
+      <small id="ai-chat-meta" class="muted">Assistente de Treinos</small>
     </div>
     <div class="actions">
+      <button type="button" id="ai-chat-key" class="secondary compact" title="Configurar API de IA" hidden>⚙</button>
       <button type="button" id="ai-chat-clear" class="secondary compact" title="Nova conversa">Limpar</button>
       <button type="button" id="ai-chat-close" class="secondary compact" aria-label="Fechar chat">✕</button>
     </div>
   </div>
   <div id="ai-chat-messages" class="ai-chat-messages" role="log" aria-live="polite"></div>
   <form id="ai-chat-form" class="ai-chat-form">
-    <textarea id="ai-chat-input" rows="2" placeholder="Peça para criar ou editar exercícios e rotinas..." required></textarea>
+    <textarea id="ai-chat-input" rows="2" placeholder="Peça para criar, editar ou iniciar um treino..." required></textarea>
     <button type="submit" id="ai-chat-send" aria-label="Enviar mensagem">Enviar</button>
   </form>
 </aside>
 <footer>
-  Um treino de cada vez. <span>v1.0.0-beta.1 · Sistema Soberano de Treinos.</span>
+  Um treino de cada vez. <span>v1.0.0-beta.2 · Sistema Soberano de Treinos.</span>
 </footer>
 </body>
 </html>

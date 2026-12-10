@@ -4,8 +4,8 @@ import re
 import urllib.error
 import urllib.request
 
-GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+DEFAULT_AI_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+DEFAULT_AI_MODEL = "openai/gpt-oss-120b"
 
 VALID_ANIMATION_KEYS = [
     "bench_press",
@@ -34,7 +34,7 @@ class GroqAIError(Exception):
 
 
 def _parse_key_text(raw: str) -> str:
-    match = re.search(r"gsk_[A-Za-z0-9_-]+", raw)
+    match = re.search(r"(?:gsk_|sk-)[A-Za-z0-9_-]+", raw)
     if match:
         return match.group(0)
     for line in raw.splitlines():
@@ -51,11 +51,15 @@ def _parse_key_text(raw: str) -> str:
     return ""
 
 
+def get_ai_api_url() -> str:
+    return (os.getenv("AI_API_URL") or os.getenv("GROQ_API_URL") or DEFAULT_AI_API_URL).strip() or DEFAULT_AI_API_URL
+
+
 def get_groq_api_key() -> str:
-    env_key = (os.getenv("GROQ_API_KEY") or "").strip()
+    env_key = (os.getenv("AI_API_KEY") or os.getenv("GROQ_API_KEY") or "").strip()
     if env_key:
         return env_key
-    key_file = (os.getenv("GROQ_API_KEY_FILE") or "").strip()
+    key_file = (os.getenv("AI_API_KEY_FILE") or os.getenv("GROQ_API_KEY_FILE") or "").strip()
     if key_file and os.path.isfile(key_file):
         try:
             with open(key_file, "r", encoding="utf-8") as f:
@@ -66,7 +70,7 @@ def get_groq_api_key() -> str:
 
 
 def get_groq_model() -> str:
-    return (os.getenv("GROQ_MODEL") or DEFAULT_GROQ_MODEL).strip() or DEFAULT_GROQ_MODEL
+    return (os.getenv("AI_MODEL") or os.getenv("GROQ_MODEL") or DEFAULT_AI_MODEL).strip() or DEFAULT_AI_MODEL
 
 
 def is_groq_configured() -> bool:
@@ -76,15 +80,13 @@ def is_groq_configured() -> bool:
 def generate_training_plan(prompt: str, exercises: list[dict], routines: list[dict], muscle_groups: list[str]) -> dict:
     api_key = get_groq_api_key()
     if not api_key:
-        raise GroqAIError("Chave da API Groq não configurada no servidor.")
+        raise GroqAIError("Chave da API de IA não configurada no servidor.")
 
+    api_url = get_ai_api_url()
     model = get_groq_model()
 
-    # Contexto enxuto para economizar tokens no Free Tier
-    ex_context = [
-        {"id": e["id"], "name": e["name"], "muscle_group": e["muscle_group"]}
-        for e in exercises
-    ]
+    # Contexto compacto para economizar tokens mesmo com 300+ exercícios no catálogo
+    ex_lines = [f'{e["id"]}:{e["name"]}[{e["muscle_group"]}]' for e in exercises]
     rot_context = [
         {
             "id": r["id"],
@@ -106,7 +108,8 @@ def generate_training_plan(prompt: str, exercises: list[dict], routines: list[di
 
     system_prompt = (
         "Você é o assistente de treinos do aplicativo Ritmo (pt-BR). "
-        "Seu trabalho é interpretar o pedido do usuário para CRIAR ou EDITAR exercícios e rotinas de treino. "
+        "Seu trabalho é interpretar o pedido do usuário para CRIAR ou EDITAR exercícios e rotinas de treino, "
+        "e também INICIAR um treino quando solicitado. "
         "Responda EXCLUSIVAMENTE com um objeto JSON válido seguindo exatamente este esquema:\n"
         "{\n"
         '  "summary": "Resumo curto em português do que será feito",\n'
@@ -149,21 +152,23 @@ def generate_training_plan(prompt: str, exercises: list[dict], routines: list[di
         '        {"exercise_id": 1, "exercise_name": "Nome", "sets": 3, "reps": 10, "rest": 90}\n'
         "      ]\n"
         "    }\n"
-        "  ]\n"
+        "  ],\n"
+        '  "start_workout": null ou {"routine_id": 1, "routine_name": "Nome exato da rotina existente ou recém-criada"}\n'
         "}\n"
         f"Grupos musculares válidos: {', '.join(muscle_groups)}.\n"
         f"Chaves de animação válidas: {', '.join(VALID_ANIMATION_KEYS)}.\n"
         "Regras:\n"
-        "- Sempre inclua as 4 listas (use [] quando não houver ação naquela categoria).\n"
+        "- Sempre inclua as 4 listas (use [] quando não houver ação naquela categoria) e start_workout (null se o usuário não pediu para iniciar treino agora).\n"
         "- Prefira reutilizar exercise_id dos exercícios já cadastrados quando equivalentes.\n"
         "- Se criar um exercício novo em create_exercises e quiser usá-lo numa rotina, informe exercise_name igual ao name criado (e exercise_id null).\n"
+        "- Se o usuário pedir para iniciar um treino (ex.: 'inicia treino A', 'começa treino de peito agora'), preencha start_workout com o routine_id da rotina existente ou routine_name igual ao nome da rotina criada em create_routines.\n"
         "- Para update_exercises e update_routines, use o id real informado no contexto.\n"
         "- sets: 1..20, reps: 1..1000, rest: 0..600 (em segundos).\n"
         "- Não prescreva cargas médicas nem diagnósticos; foque em planejamento de treino seguro."
     )
 
     user_message = (
-        f"Exercícios cadastrados:\n{json.dumps(ex_context, ensure_ascii=False)}\n\n"
+        f"Exercícios cadastrados (formato id:Nome[grupo]):\n{', '.join(ex_lines)}\n\n"
         f"Rotinas cadastradas:\n{json.dumps(rot_context, ensure_ascii=False)}\n\n"
         f"Pedido do usuário:\n{prompt}"
     )
@@ -180,12 +185,12 @@ def generate_training_plan(prompt: str, exercises: list[dict], routines: list[di
     }
 
     req = urllib.request.Request(
-        GROQ_API_URL,
+        api_url,
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "User-Agent": "Ritmo/1.0.0-beta.1",
+            "User-Agent": "Ritmo/1.0.0-beta.2",
         },
         method="POST",
     )
@@ -196,14 +201,14 @@ def generate_training_plan(prompt: str, exercises: list[dict], routines: list[di
     except urllib.error.HTTPError as e:
         status = e.code
         if status == 401:
-            raise GroqAIError("Chave da API Groq inválida ou sem permissão.")
+            raise GroqAIError("Chave da API de IA inválida ou sem permissão.")
         if status == 429:
-            raise GroqAIError("Limite gratuito da API Groq atingido momentaneamente. Tente novamente em instantes.")
-        raise GroqAIError(f"A API Groq retornou erro HTTP {status}.")
+            raise GroqAIError("Limite da API de IA atingido momentaneamente. Tente novamente em instantes.")
+        raise GroqAIError(f"A API de IA retornou erro HTTP {status}.")
     except urllib.error.URLError:
-        raise GroqAIError("Não foi possível conectar à API Groq. Verifique a conexão com a internet.")
+        raise GroqAIError("Não foi possível conectar à API de IA. Verifique a conexão com a internet.")
     except TimeoutError:
-        raise GroqAIError("Tempo limite excedido ao consultar a API Groq.")
+        raise GroqAIError("Tempo limite excedido ao consultar a API de IA.")
 
     try:
         envelope = json.loads(raw_body)
@@ -346,20 +351,32 @@ def _sanitize_plan(plan: dict, muscle_groups: list[str]) -> dict:
             entry["items"] = items
         update_routines.append(entry)
 
+    start_workout = None
+    sw = plan.get("start_workout")
+    if isinstance(sw, dict):
+        rid = sw.get("routine_id")
+        if not isinstance(rid, int) or rid < 1:
+            rid = None
+        rname = str(sw.get("routine_name") or sw.get("name") or "").strip()[:100]
+        if rid or rname:
+            start_workout = {"routine_id": rid, "routine_name": rname}
+
     return {
         "summary": summary,
         "create_exercises": create_exercises,
         "update_exercises": update_exercises,
         "create_routines": create_routines,
         "update_routines": update_routines,
+        "start_workout": start_workout,
     }
 
 
 def suggest_exercise_metadata(exercise_name: str, muscle_groups: list[str]) -> dict:
     api_key = get_groq_api_key()
     if not api_key:
-        raise GroqAIError("Chave da API Groq não configurada no servidor.")
+        raise GroqAIError("Chave da API de IA não configurada no servidor.")
 
+    api_url = get_ai_api_url()
     model = get_groq_model()
     system_prompt = (
         "Você é um especialista em cinesiologia e musculação (pt-BR). "
@@ -389,12 +406,12 @@ def suggest_exercise_metadata(exercise_name: str, muscle_groups: list[str]) -> d
     }
 
     req = urllib.request.Request(
-        GROQ_API_URL,
+        api_url,
         data=json.dumps(payload).encode("utf-8"),
         headers={
             "Authorization": f"Bearer {api_key}",
             "Content-Type": "application/json",
-            "User-Agent": "Ritmo/1.0.0-beta.1",
+            "User-Agent": "Ritmo/1.0.0-beta.2",
         },
         method="POST",
     )

@@ -1,3 +1,4 @@
+import json
 import os
 import logging
 import secrets
@@ -27,6 +28,7 @@ from groq_ai import (
     GroqAIError,
     VALID_ANIMATION_KEYS,
     generate_training_plan,
+    get_ai_api_url,
     get_groq_model,
     is_groq_configured,
     suggest_exercise_metadata,
@@ -36,7 +38,7 @@ app = Flask(__name__)
 app.logger.setLevel(logging.INFO)
 
 IS_TERMUX = "com.termux" in os.environ.get("PREFIX", "")
-VERSION = "1.0.0-beta.1"
+VERSION = "1.0.0-beta.2"
 
 # Secret key and session setup
 SECRET_KEY = os.environ.get('SECRET_KEY') or secrets.token_hex(32)
@@ -209,6 +211,16 @@ class PushSubscription(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
     user_agent: Mapped[str] = mapped_column(String(255), default='')
 
+class Draft(Base):
+    __tablename__ = 'drafts'
+    id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(Integer, default=1)
+    title: Mapped[str] = mapped_column(String(120), default='')
+    content: Mapped[str] = mapped_column(Text, default='')
+    tag: Mapped[str] = mapped_column(String(40), default='treino')
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=now)
+
 # Standard Anatomical Muscle Groups (Taxonomia Detalhada v1.0.0-beta.1)
 MUSCLE_GROUPS = [
     'peito', 'costas', 'trapezio', 'lombar', 'ombros',
@@ -355,6 +367,18 @@ def classify_legacy(name, muscle):
             return group
     return LEGACY_MUSCLE_GROUPS.get((muscle or '').strip().lower(), 'outro')
 
+def _load_catalog_br():
+    path = os.path.join(app.root_path, 'catalog_br.json')
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+            return data if isinstance(data, list) else []
+    except Exception as e:
+        app.logger.warning('Falha ao carregar catalog_br.json: %s', e)
+        return []
+
 def initialize_database():
     Base.metadata.create_all(engine)
     auto_migrate()  # precisa rodar antes de qualquer consulta ORM
@@ -363,8 +387,44 @@ def initialize_database():
         if not db.get(User, 1):
             db.add(User(id=1, name='Atleta'))
 
-        # Popula catálogo de exercícios com categorização anatômica se vazio
-        if not db.scalar(select(Exercise.id).limit(1)):
+        # Popula/mescla catálogo completo de 300 exercícios comuns em academias brasileiras
+        existing_names = {n.strip().lower() for n in db.scalars(select(Exercise.name)).all() if n}
+        catalog_br = _load_catalog_br()
+        if catalog_br:
+            for item in catalog_br:
+                if isinstance(item, (list, tuple)) and len(item) >= 2:
+                    name = str(item[0] or '').strip()
+                    mg = str(item[1] or 'outro').strip().lower()
+                    raw_sec = item[2] if len(item) > 2 else None
+                    raw_equip = item[3] if len(item) > 3 else ''
+                    raw_anim = item[4] if len(item) > 4 else ''
+                    raw_instr = item[5] if len(item) > 5 else ''
+                elif isinstance(item, dict):
+                    name = str(item.get('name') or '').strip()
+                    mg = str(item.get('muscle_group') or 'outro').strip().lower()
+                    raw_sec = item.get('secondary_muscles')
+                    raw_equip = item.get('equipment') or ''
+                    raw_anim = item.get('animation_key') or ''
+                    raw_instr = item.get('instructions') or ''
+                else:
+                    continue
+                if not name or name.lower() in existing_names:
+                    continue
+                if mg not in MUSCLE_GROUPS:
+                    mg = 'outro'
+                sec_def, anim_def, instr_def = infer_exercise_meta(name, mg)
+                db.add(Exercise(
+                    name=name,
+                    muscle_group=mg,
+                    secondary_muscles=str(raw_sec if raw_sec is not None else sec_def),
+                    animation_key=str(raw_anim or anim_def),
+                    instructions=str(raw_instr or instr_def),
+                    equipment=str(raw_equip or ''),
+                    legacy_muscle=mg,
+                    custom=False
+                ))
+                existing_names.add(name.lower())
+        elif not existing_names:
             for muscle, names in CATALOG.items():
                 for name in names:
                     sec, anim, instr = infer_exercise_meta(name, muscle)
@@ -377,6 +437,7 @@ def initialize_database():
                         legacy_muscle=muscle,
                         custom=False
                     ))
+                    existing_names.add(name.lower())
 
         # Exercícios vindos da v1.0: o rótulo antigo (ex.: 'Braços', 'Pernas') ou migração parcial anterior
         # é ajustado pelo nome para o grupo anatômico exato (ex.: Tríceps -> triceps, Flexora -> posterior).
@@ -919,6 +980,23 @@ def active():
 
 workout_lock = Lock()
 
+def _last_exercise_metrics(db, exercise_id, default_reps=10):
+    last_load = 0.0
+    last_reps = default_reps
+    if exercise_id:
+        last_set = db.execute(
+            select(WorkoutSet.load, WorkoutSet.reps)
+            .join(WorkoutItem, WorkoutItem.id == WorkoutSet.item_id)
+            .join(Workout, Workout.id == WorkoutItem.workout_id)
+            .where(WorkoutItem.exercise_id == exercise_id, Workout.finished_at.is_not(None), WorkoutSet.done.is_(True))
+            .order_by(Workout.started_at.desc(), WorkoutSet.position.desc())
+            .limit(1)
+        ).first()
+        if last_set:
+            last_load = float(last_set[0])
+            last_reps = int(last_set[1])
+    return last_load, last_reps
+
 @app.post('/api/workouts')
 @authenticated
 def start_workout():
@@ -926,13 +1004,47 @@ def start_workout():
         if db.scalar(select(Workout.id).where(Workout.finished_at.is_(None)).limit(1)):
             raise InputError('Já existe um treino em andamento. Retome ou descarte esse treino.')
         d = data()
+        current_time = now()
+        today_str = current_time.strftime('%Y-%m-%d')
+
+        # Treino livre (sem rotina definida)
+        if not d.get('routine_id'):
+            free_name = str(d.get('name') or 'Treino Livre').strip()[:100] or 'Treino Livre'
+            w = Workout(
+                routine_name=free_name,
+                routine_id=None,
+                started_at=current_time,
+                session_date=today_str,
+                notes=''
+            )
+            raw_items = d.get('items') if isinstance(d.get('items'), list) else []
+            for pos, it in enumerate(raw_items[:25]):
+                if not isinstance(it, dict) or not it.get('exercise_id'):
+                    continue
+                ex = db.get(Exercise, integer(it.get('exercise_id'), 'Exercício', 1, 1000000))
+                if not ex:
+                    continue
+                sets_n = integer(it.get('sets', 3), 'Séries', 1, 20)
+                reps_n = integer(it.get('reps', 10), 'Repetições', 1, 1000)
+                rest_n = integer(it.get('rest', 90), 'Descanso', 0, 600)
+                last_load, last_reps = _last_exercise_metrics(db, ex.id, reps_n)
+                w.items.append(WorkoutItem(
+                    exercise_id=ex.id,
+                    name=ex.name,
+                    position=pos,
+                    rest=rest_n,
+                    notes='',
+                    sets=[WorkoutSet(position=n, reps=last_reps, load=last_load, done=False) for n in range(sets_n)]
+                ))
+            db.add(w)
+            db.flush()
+            return jsonify(workout_dict(w))
+
         r = found(db, Routine, integer(d.get('routine_id'), 'Rotina', 1, 1000000))
         entry = found(db, Schedule, integer(d['schedule_id'], 'Agendamento', 1, 1000000)) if d.get('schedule_id') else None
         if entry and (entry.routine_id != r.id or entry.workout_id):
             raise InputError('Agendamento já iniciado ou rotina inválida.')
 
-        current_time = now()
-        today_str = current_time.strftime('%Y-%m-%d')
         w = Workout(
             routine_name=r.name,
             routine_id=r.id,
@@ -943,21 +1055,7 @@ def start_workout():
 
         # Pré-preenchimento inteligente de cargas e repetições anteriores para ergonomia
         for pos, i in enumerate(r.items):
-            last_load = 0.0
-            last_reps = i.reps
-            if i.exercise_id:
-                last_set = db.execute(
-                    select(WorkoutSet.load, WorkoutSet.reps)
-                    .join(WorkoutItem, WorkoutItem.id == WorkoutSet.item_id)
-                    .join(Workout, Workout.id == WorkoutItem.workout_id)
-                    .where(WorkoutItem.exercise_id == i.exercise_id, Workout.finished_at.is_not(None), WorkoutSet.done.is_(True))
-                    .order_by(Workout.started_at.desc(), WorkoutSet.position.desc())
-                    .limit(1)
-                ).first()
-                if last_set:
-                    last_load = float(last_set[0])
-                    last_reps = int(last_set[1])
-
+            last_load, last_reps = _last_exercise_metrics(db, i.exercise_id, i.reps)
             item = WorkoutItem(
                 exercise_id=i.exercise_id,
                 name=i.exercise.name if i.exercise else 'Exercício',
@@ -971,6 +1069,74 @@ def start_workout():
         db.add(w)
         db.flush()
         if entry: entry.workout_id = w.id
+        return jsonify(workout_dict(w))
+
+@app.post('/api/workouts/<int:id>/items')
+@authenticated
+def workout_add_item(id):
+    d = data()
+    ex_id = integer(d.get('exercise_id'), 'Exercício', 1, 1000000)
+    sets_n = integer(d.get('sets', 3), 'Séries', 1, 20)
+    reps_n = integer(d.get('reps', 10), 'Repetições', 1, 1000)
+    rest_n = integer(d.get('rest', 90), 'Descanso', 0, 600)
+    with workout_lock, DB.begin() as db:
+        w = db.scalar(select(Workout).options(
+            selectinload(Workout.items).selectinload(WorkoutItem.sets)
+        ).where(Workout.id == id))
+        if w is None: raise InputError('Treino não encontrado.')
+        if w.finished_at: raise InputError('Treino já finalizado.')
+        ex = found(db, Exercise, ex_id)
+        last_load, last_reps = _last_exercise_metrics(db, ex.id, reps_n)
+        pos = len(w.items)
+        item = WorkoutItem(
+            exercise_id=ex.id,
+            name=ex.name,
+            position=pos,
+            rest=rest_n,
+            notes='',
+            sets=[WorkoutSet(position=n, reps=last_reps, load=last_load, done=False) for n in range(sets_n)]
+        )
+        w.items.append(item)
+        db.flush()
+        return jsonify(workout_dict(w))
+
+@app.delete('/api/workouts/<int:id>/items/<int:item_id>')
+@authenticated
+def workout_delete_item(id, item_id):
+    with workout_lock, DB.begin() as db:
+        w = db.scalar(select(Workout).options(
+            selectinload(Workout.items).selectinload(WorkoutItem.sets)
+        ).where(Workout.id == id))
+        if w is None: raise InputError('Treino não encontrado.')
+        if w.finished_at: raise InputError('Treino já finalizado.')
+        target = next((it for it in w.items if it.id == item_id), None)
+        if target is None: raise InputError('Exercício não encontrado no treino.')
+        w.items.remove(target)
+        for pos, it in enumerate(w.items):
+            it.position = pos
+        db.flush()
+        return jsonify(workout_dict(w))
+
+@app.post('/api/workouts/<int:id>/items/<int:item_id>/sets')
+@authenticated
+def workout_add_set(id, item_id):
+    with workout_lock, DB.begin() as db:
+        w = db.scalar(select(Workout).options(
+            selectinload(Workout.items).selectinload(WorkoutItem.sets)
+        ).where(Workout.id == id))
+        if w is None: raise InputError('Treino não encontrado.')
+        if w.finished_at: raise InputError('Treino já finalizado.')
+        target = next((it for it in w.items if it.id == item_id), None)
+        if target is None: raise InputError('Exercício não encontrado no treino.')
+        if len(target.sets) >= 20: raise InputError('Limite máximo de 20 séries por exercício.')
+        prev = target.sets[-1] if target.sets else None
+        target.sets.append(WorkoutSet(
+            position=len(target.sets),
+            reps=prev.reps if prev else 10,
+            load=prev.load if prev else 0,
+            done=False
+        ))
+        db.flush()
         return jsonify(workout_dict(w))
 
 @app.route('/api/workouts/<int:id>', methods=['GET', 'PUT', 'DELETE'])
@@ -1323,15 +1489,123 @@ def push_test():
     return jsonify(sent=sent, total=subs_count)
 
 # ---------------------------------------------------------------------------
-# API Routes: Assistente IA via Groq (Free Tier) - Criar & Editar Exercícios/Rotinas
+# API Routes: Rascunhos Persistentes (armazenados até exclusão manual)
+# ---------------------------------------------------------------------------
+def draft_dict(dr: Draft):
+    return {
+        'id': dr.id,
+        'title': dr.title or '',
+        'content': dr.content or '',
+        'tag': dr.tag or 'treino',
+        'created_at': dr.created_at.isoformat(timespec='seconds') if dr.created_at else '',
+        'updated_at': dr.updated_at.isoformat(timespec='seconds') if dr.updated_at else '',
+    }
+
+@app.get('/api/drafts')
+@authenticated
+def drafts_list():
+    with DB() as db:
+        rows = db.scalars(select(Draft).order_by(Draft.updated_at.desc(), Draft.id.desc())).all()
+        return jsonify([draft_dict(r) for r in rows])
+
+@app.post('/api/drafts')
+@authenticated
+def drafts_create():
+    d = data()
+    content = str(d.get('content') or '').strip()[:4000]
+    title = str(d.get('title') or '').strip()[:120]
+    if not content and not title:
+        raise InputError('Informe um título ou texto para o rascunho.')
+    tag = str(d.get('tag') or 'treino').strip()[:40] or 'treino'
+    ts = now()
+    with DB.begin() as db:
+        dr = Draft(title=title, content=content, tag=tag, created_at=ts, updated_at=ts)
+        db.add(dr)
+        db.flush()
+        return jsonify(draft_dict(dr))
+
+@app.route('/api/drafts/<int:id>', methods=['PUT', 'DELETE'])
+@authenticated
+def drafts_edit(id):
+    with DB.begin() as db:
+        dr = found(db, Draft, id)
+        if request.method == 'DELETE':
+            db.delete(dr)
+            return jsonify(ok=True)
+        d = data()
+        if 'title' in d:
+            dr.title = str(d.get('title') or '').strip()[:120]
+        if 'content' in d:
+            dr.content = str(d.get('content') or '').strip()[:4000]
+        if 'tag' in d:
+            dr.tag = (str(d.get('tag') or 'treino').strip()[:40] or 'treino')
+        if not dr.title and not dr.content:
+            raise InputError('O rascunho não pode ficar totalmente vazio.')
+        dr.updated_at = now()
+        db.flush()
+        return jsonify(draft_dict(dr))
+
+# ---------------------------------------------------------------------------
+# API Routes: Mapa Muscular da Semana (últimos 7 dias)
+# ---------------------------------------------------------------------------
+@app.get('/api/calendar/week-muscles')
+@authenticated
+def calendar_week_muscles():
+    today = today_date()
+    start_day = today - timedelta(days=6)
+    start_str = start_day.strftime('%Y-%m-%d')
+    end_str = today.strftime('%Y-%m-%d')
+
+    with DB() as db:
+        ws = db.scalars(select(Workout).options(
+            selectinload(Workout.items)
+        ).where(
+            Workout.finished_at.is_not(None),
+            Workout.session_date >= start_str,
+            Workout.session_date <= end_str
+        )).all()
+
+        ex_ids = {it.exercise_id for w in ws for it in w.items if it.exercise_id}
+        ex_map = {}
+        if ex_ids:
+            for e in db.scalars(select(Exercise).where(Exercise.id.in_(ex_ids))).all():
+                ex_map[e.id] = e
+
+        primary = []
+        secondary = []
+        for w in ws:
+            for it in w.items:
+                ex = ex_map.get(it.exercise_id) if it.exercise_id else None
+                if not ex:
+                    continue
+                mg = (ex.muscle_group or '').strip().lower()
+                if mg in MUSCLE_GROUPS and mg != 'outro' and mg not in primary:
+                    primary.append(mg)
+                for s in (ex.secondary_muscles or '').split(','):
+                    sg = s.strip().lower()
+                    if sg in MUSCLE_GROUPS and sg != 'outro' and sg not in secondary:
+                        secondary.append(sg)
+
+        secondary = [s for s in secondary if s not in primary]
+        return jsonify(
+            days=7,
+            start_date=start_str,
+            end_date=end_str,
+            workouts_count=len(ws),
+            primary=primary,
+            secondary=secondary
+        )
+
+# ---------------------------------------------------------------------------
+# API Routes: Assistente IA (API OpenAI-compatível) - Criar, Editar & Iniciar Treinos
 # ---------------------------------------------------------------------------
 @app.get('/api/ai/status')
 @authenticated
 def ai_status():
     return jsonify(
         configured=is_groq_configured(),
-        provider='groq',
-        model=get_groq_model()
+        model=get_groq_model(),
+        api_url=get_ai_api_url()
     )
 
 @app.post('/api/ai/plan')
@@ -1360,18 +1634,22 @@ def ai_apply():
     update_ex = d.get('update_exercises') or []
     create_rot = d.get('create_routines') or []
     update_rot = d.get('update_routines') or []
+    start_req = d.get('start_workout') if isinstance(d.get('start_workout'), dict) else None
 
-    if not any([create_ex, update_ex, create_rot, update_rot]):
+    if not any([create_ex, update_ex, create_rot, update_rot, start_req]):
         raise InputError('Nenhuma alteração para aplicar.')
 
     created_exercises = []
     updated_exercises = []
     created_routines = []
     updated_routines = []
+    started_workout = None
+    start_warning = ''
 
-    with catalog_lock, DB.begin() as db:
+    with catalog_lock, workout_lock, DB.begin() as db:
         existing_ex = {e.name.strip().lower(): e for e in db.scalars(select(Exercise)).all()}
         ex_by_id = {e.id: e for e in existing_ex.values()}
+        created_rot_objs = {}
 
         # 1. Criar novos exercícios
         for item in create_ex:
@@ -1466,6 +1744,7 @@ def ai_apply():
             r.target_muscle_groups = tmg or ','.join(derived)
             db.add(r)
             db.flush()
+            created_rot_objs[r.name.strip().lower()] = r
             created_routines.append(routine_dict(r))
 
         # 4. Editar rotinas existentes
@@ -1503,14 +1782,78 @@ def ai_apply():
                 if tmg:
                     r.target_muscle_groups = tmg
             db.flush()
+            created_rot_objs[r.name.strip().lower()] = r
             updated_routines.append(routine_dict(r))
+
+        # 5. Iniciar treino solicitado pela IA
+        if start_req:
+            active_w = db.scalar(select(Workout.id).where(Workout.finished_at.is_(None)).limit(1))
+            if active_w:
+                start_warning = 'Já existe um treino em andamento. Finalize ou descarte antes de iniciar outro.'
+            else:
+                target_r = None
+                rid = start_req.get('routine_id')
+                if isinstance(rid, int) and rid > 0:
+                    target_r = db.scalar(select(Routine).options(
+                        selectinload(Routine.items).selectinload(RoutineItem.exercise)
+                    ).where(Routine.id == rid))
+                if not target_r:
+                    rname = str(start_req.get('routine_name') or start_req.get('name') or '').strip().lower()
+                    if rname:
+                        target_r = created_rot_objs.get(rname)
+                        if not target_r:
+                            all_rots = db.scalars(select(Routine).options(
+                                selectinload(Routine.items).selectinload(RoutineItem.exercise)
+                            )).all()
+                            target_r = next((rt for rt in all_rots if rt.name.strip().lower() == rname), None)
+                            if not target_r:
+                                target_r = next((rt for rt in all_rots if rname in rt.name.strip().lower()), None)
+                if target_r and target_r.items:
+                    current_time = now()
+                    w = Workout(
+                        routine_name=target_r.name,
+                        routine_id=target_r.id,
+                        started_at=current_time,
+                        session_date=current_time.strftime('%Y-%m-%d'),
+                        notes=''
+                    )
+                    for pos, i in enumerate(target_r.items):
+                        last_load = 0.0
+                        last_reps = i.reps
+                        if i.exercise_id:
+                            last_set = db.execute(
+                                select(WorkoutSet.load, WorkoutSet.reps)
+                                .join(WorkoutItem, WorkoutItem.id == WorkoutSet.item_id)
+                                .join(Workout, Workout.id == WorkoutItem.workout_id)
+                                .where(WorkoutItem.exercise_id == i.exercise_id, Workout.finished_at.is_not(None), WorkoutSet.done.is_(True))
+                                .order_by(Workout.started_at.desc(), WorkoutSet.position.desc())
+                                .limit(1)
+                            ).first()
+                            if last_set:
+                                last_load = float(last_set[0])
+                                last_reps = int(last_set[1])
+                        w.items.append(WorkoutItem(
+                            exercise_id=i.exercise_id,
+                            name=i.exercise.name if i.exercise else 'Exercício',
+                            position=pos,
+                            rest=i.rest,
+                            notes='',
+                            sets=[WorkoutSet(position=n, reps=last_reps, load=last_load, done=False) for n in range(i.sets)]
+                        ))
+                    db.add(w)
+                    db.flush()
+                    started_workout = workout_dict(w)
+                else:
+                    start_warning = 'Rotina solicitada para iniciar não foi encontrada ou está vazia.'
 
     return jsonify(
         ok=True,
         created_exercises=created_exercises,
         updated_exercises=updated_exercises,
         created_routines=created_routines,
-        updated_routines=updated_routines
+        updated_routines=updated_routines,
+        started_workout=started_workout,
+        start_warning=start_warning
     )
 
 @app.post('/api/ai/exercise-suggest')
@@ -1521,7 +1864,7 @@ def ai_exercise_suggest():
     if is_groq_configured():
         try:
             suggestion = suggest_exercise_metadata(ex_name, MUSCLE_GROUPS)
-            suggestion['source'] = 'groq'
+            suggestion['source'] = 'ai'
             return jsonify(suggestion)
         except GroqAIError:
             pass

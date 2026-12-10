@@ -42,7 +42,7 @@ class TestRitmoV11(unittest.TestCase):
         data = res.get_json()
         self.assertTrue(data['authenticated'])
         self.assertTrue(data['single_user'])
-        self.assertEqual(data['version'], '1.0.0-beta.1')
+        self.assertEqual(data['version'], '1.0.0-beta.2')
         return data['csrf']
 
     def api_call(self, path, method='GET', json=None, data=None):
@@ -61,7 +61,7 @@ class TestRitmoV11(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         data = res.get_json()
         self.assertEqual(data['status'], 'ok')
-        self.assertEqual(data['version'], '1.0.0-beta.1')
+        self.assertEqual(data['version'], '1.0.0-beta.2')
 
         # Garante que rotas protegidas não exigem mais senha (Bypass monousuário)
         res_ex = self.client.get('/api/exercises')
